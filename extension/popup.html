@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ApplyX AI Copilot</title>
+    <style>
+      body { font-family: system-ui, sans-serif; width: 320px; padding: 14px; margin: 0; color: #0f172a; }
+      h1 { font-size: 15px; margin: 0 0 6px; color: #4f46e5; }
+      p { font-size: 12px; color: #475569; margin: 0 0 10px; }
+      textarea { width: 100%; height: 90px; font-size: 11px; padding: 8px; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 8px; }
+      button { width: 100%; margin-top: 8px; padding: 9px; border: 0; border-radius: 8px; background: #4f46e5; color: #fff; font-weight: 600; cursor: pointer; }
+      #status { margin-top: 8px; font-size: 12px; color: #0f172a; }
+    </style>
+  </head>
+  <body>
+    <h1>ApplyX AI Assisted Fill</h1>
+    <p>Paste your exported Application Pack JSON from ApplyX AI One-Click Apply, then review fields on the portal before submitting.</p>
+    <textarea id="packJson" placeholder='{"applicationId":"...","candidate":{...}}'></textarea>
+    <button id="fillBtn" type="button">Fill Supported Fields</button>
+    <div id="status"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

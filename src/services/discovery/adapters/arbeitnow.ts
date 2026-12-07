@@ -1,0 +1,77 @@
+import { isSafeHttpUrl } from "@/lib/utils";
+import { detectAtsPlatform } from "@/services/applications/readiness";
+import {
+  inferEmploymentType,
+  inferExperienceLevel,
+  stripHtml,
+  type JobSourceAdapter,
+  type NormalizedJob,
+} from "../types";
+
+interface ArbeitnowJob {
+  slug: string;
+  company_name: string;
+  title: string;
+  description: string;
+  remote: boolean;
+  url: string;
+  tags?: string[];
+  job_types?: string[];
+  location: string;
+  created_at: number;
+}
+
+export const arbeitnowAdapter: JobSourceAdapter = {
+  name: "ARBEITNOW",
+  async fetchJobs(): Promise<NormalizedJob[]> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const res = await fetch("https://www.arbeitnow.com/api/job-board-api", {
+        signal: controller.signal,
+        headers: { "User-Agent": "ApplyX-AI-Discovery/1.0" },
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        throw new Error(`Arbeitnow HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { data?: ArbeitnowJob[] };
+      const list = (data.data ?? []).slice(0, 40);
+
+      return list
+        .filter((j) => j.slug && j.title && j.company_name && isSafeHttpUrl(j.url))
+        .map((j) => {
+          const cleanDesc = stripHtml(j.description || j.title);
+          const skills = (j.tags ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 20);
+          const ats = detectAtsPlatform(j.url);
+
+          return {
+            title: j.title.trim(),
+            company: j.company_name.trim(),
+            country: j.location?.split(",").pop()?.trim() || null,
+            city: j.location?.split(",")[0]?.trim() || null,
+            location: j.location || (j.remote ? "Remote" : null),
+            workMode: j.remote ? "REMOTE" : "ONSITE",
+            employmentType: inferEmploymentType(j.job_types?.join(" "), j.title),
+            experienceLevel: inferExperienceLevel(j.title, cleanDesc),
+            salaryRange: null,
+            salaryMin: null,
+            salaryMax: null,
+            currency: "EUR",
+            requiredSkills: skills,
+            preferredSkills: [],
+            skills,
+            description: cleanDesc.slice(0, 15000),
+            postedAt: j.created_at ? new Date(j.created_at * 1000) : new Date(),
+            expiresAt: null,
+            applicationUrl: j.url,
+            atsPlatform: ats.platform,
+            source: "ARBEITNOW",
+            sourceId: j.slug,
+          };
+        });
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+};

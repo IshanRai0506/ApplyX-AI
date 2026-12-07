@@ -1,0 +1,99 @@
+import { expect, test } from "@playwright/test";
+
+test.describe("ApplyX AI Public Marketing, SEO & Auth Protection", () => {
+  test("homepage renders headline, CTAs, and dashboard preview", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Apply Smarter");
+    await expect(page.getByRole("link", { name: "Get Started Free" }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Explore Features" })).toBeVisible();
+  });
+
+  test("public marketing pages load with valid headings", async ({ page }) => {
+    for (const path of ["/features", "/how-it-works", "/pricing", "/about", "/faq", "/contact", "/privacy", "/terms"]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    }
+  });
+
+  test("login and register pages render accessible forms", async ({ page }) => {
+    await page.goto("/login");
+    await expect(page.getByLabel("Email")).toBeVisible();
+    await expect(page.getByLabel("Password")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign In" })).toBeVisible();
+
+    await page.goto("/register");
+    await expect(page.getByLabel("Full Name")).toBeVisible();
+    await expect(page.getByLabel("Email")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create Account" })).toBeVisible();
+  });
+
+  test("protected dashboard and onboarding routes redirect unauthenticated users to /login", async ({ page }) => {
+    for (const protectedPath of [
+      "/dashboard",
+      "/dashboard/jobs",
+      "/dashboard/one-click-apply",
+      "/dashboard/tracker",
+      "/dashboard/interviews",
+      "/onboarding",
+    ]) {
+      await page.goto(protectedPath);
+      await expect(page).toHaveURL(/\/login/);
+    }
+  });
+
+  test("robots.txt disallows private dashboard and api routes", async ({ request }) => {
+    const res = await request.get("/robots.txt");
+    expect(res.status()).toBe(200);
+    const body = await res.text();
+    expect(body).toContain("Disallow: /dashboard");
+    expect(body).toContain("Disallow: /api");
+  });
+
+  test("sitemap.xml lists public marketing pages", async ({ request }) => {
+    const res = await request.get("/sitemap.xml");
+    expect(res.status()).toBe(200);
+    const body = await res.text();
+    expect(body).toContain("/features");
+    expect(body).toContain("/pricing");
+  });
+
+  test("unauthenticated requests to protected APIs return 401", async ({ request }) => {
+    for (const endpoint of [
+      "/api/profile",
+      "/api/resumes",
+      "/api/jobs",
+      "/api/applications",
+      "/api/interviews",
+      "/api/discovery/status",
+    ]) {
+      const res = await request.get(endpoint);
+      expect(res.status(), `Expected 401 on ${endpoint}`).toBe(401);
+    }
+
+    const postEndpoints = [
+      "/api/one-click-apply/prepare",
+      "/api/discovery/refresh",
+      "/api/ai/tailor-resume",
+    ];
+    for (const endpoint of postEndpoints) {
+      const res = await request.post(endpoint, { data: {} });
+      expect(res.status(), `Expected 401 on POST ${endpoint}`).toBe(401);
+    }
+  });
+
+  test("cron endpoint rejects unauthenticated calls", async ({ request }) => {
+    const res = await request.get("/api/cron/daily-discovery");
+    expect([401, 503]).toContain(res.status());
+  });
+
+  test("health endpoint reports service status without exposing secrets", async ({ request }) => {
+    const res = await request.get("/api/health");
+    expect(res.status()).toBe(200);
+    const data = await res.json();
+    expect(data.status).toBe("ok");
+    expect(data.services).toBeDefined();
+    const raw = JSON.stringify(data);
+    expect(raw).not.toContain("sk-");
+    expect(raw).not.toContain("postgresql://");
+  });
+});

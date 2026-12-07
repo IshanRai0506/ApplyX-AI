@@ -1,0 +1,39 @@
+import { z } from "zod";
+import { employmentTypeEnum, workModeEnum } from "./profile";
+
+export const createJobSchema = z.object({
+  title: z.string().trim().min(2, "Job title is required").max(180),
+  company: z.string().trim().min(1, "Company name is required").max(160),
+  location: z.string().trim().max(160).optional().nullable(),
+  workMode: workModeEnum.optional().nullable(),
+  employmentType: employmentTypeEnum.optional().default("FULL_TIME"),
+  experienceLevel: z.enum(["INTERN", "ENTRY", "MID", "SENIOR", "LEAD"]).optional().nullable(),
+  salaryRange: z.string().trim().max(100).optional().nullable(),
+  description: z.string().trim().min(20, "Job description must be at least 20 characters").max(25000),
+  applicationUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^https?:\/\/.+/.test(v), "Must be a valid http(s) URL")
+    .optional()
+    .nullable(),
+  skills: z.array(z.string().trim().min(1).max(60)).max(40).optional().default([]),
+  deadlineAt: z.string().datetime().optional().nullable(),
+});
+
+export const jobFilterSchema = z.object({
+  q: z.string().trim().max(120).optional(),
+  company: z.string().trim().max(120).optional(),
+  country: z.string().trim().max(80).optional(),
+  location: z.string().trim().max(120).optional(),
+  source: z.string().trim().max(40).optional(),
+  workMode: workModeEnum.optional(),
+  employmentType: employmentTypeEnum.optional(),
+  experienceLevel: z.string().trim().max(40).optional(),
+  skill: z.string().trim().max(80).optional(),
+  sort: z
+    .enum(["newest", "best_match", "salary", "remote", "closing_soon", "deadline", "title"])
+    .optional()
+    .default("newest"),
+  page: z.coerce.number().int().min(1).max(100).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(50).optional().default(12),
+});

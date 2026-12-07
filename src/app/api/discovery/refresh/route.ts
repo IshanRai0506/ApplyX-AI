@@ -1,0 +1,33 @@
+import { NextResponse } from "next/server";
+import { requireApiUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { runWorldwideDiscovery } from "@/services/discovery/engine";
+
+export async function POST() {
+  const auth = await requireApiUser();
+  if (auth.errorResponse) return auth.errorResponse;
+
+  const rl = await checkRateLimit(`discovery_refresh:${auth.user.id}`, {
+    requests: 2,
+    windowSeconds: 120,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Discovery refresh rate limit reached. Please wait 2 minutes before refreshing again." },
+      { status: 429 }
+    );
+  }
+
+  try {
+    const summary = await runWorldwideDiscovery({
+      triggeredBy: "MANUAL",
+      targetUserId: auth.user.id,
+    });
+    return NextResponse.json({ summary });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Worldwide job discovery failed." },
+      { status: 500 }
+    );
+  }
+}

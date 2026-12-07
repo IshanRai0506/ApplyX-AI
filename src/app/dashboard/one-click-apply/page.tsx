@@ -1,0 +1,463 @@
+"use client";
+
+import React, { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
+import { Select } from "@/components/ui/select";
+import { useToast } from "@/components/ui/toast";
+import { isSafeHttpUrl } from "@/lib/utils";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  ShieldCheck,
+  Zap,
+} from "lucide-react";
+
+interface JobSummary {
+  id: string;
+  title: string;
+  company: string;
+  location: string | null;
+  employmentType: string;
+  applicationUrl: string | null;
+  matchScore: number | null;
+}
+
+interface PreparedPack {
+  application: {
+    id: string;
+    company: string;
+    jobTitle: string;
+    status: string;
+    applicationUrl: string | null;
+    userConfirmed: boolean;
+  };
+  resumeVersion: { id: string; title: string; templateId: string };
+  coverLetter: { id: string; content: string } | null;
+  answers: Array<{ id: string; question: string; answer: string }>;
+  readiness: {
+    ready: boolean;
+    score: number;
+    missingRequired: string[];
+    warnings: string[];
+    checks: Array<{ key: string; label: string; passed: boolean; message: string }>;
+  };
+  atsInfo: {
+    platform: string;
+    autofillStrategy: string;
+  };
+  aiNotice: string | null;
+  copyReadyDetails: Record<string, string>;
+}
+
+function OneClickApplyContent() {
+  const searchParams = useSearchParams();
+  const initialJobId = searchParams.get("jobId") ?? "";
+  const { toast } = useToast();
+
+  const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState(initialJobId);
+  const [templateId, setTemplateId] = useState("ats-minimal");
+  const [preparing, setPreparing] = useState(false);
+  const [prepProgress, setPrepProgress] = useState(0);
+  const [duplicateWarning, setDuplicateWarning] = useState<{
+    existingId: string;
+    status: string;
+  } | null>(null);
+  const [pack, setPack] = useState<PreparedPack | null>(null);
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/jobs?limit=50")
+      .then((r) => r.json())
+      .then((d) => {
+        const list: JobSummary[] = d.jobs ?? [];
+        setJobs(list);
+        if (!selectedJobId && list[0]) {
+          setSelectedJobId(list[0].id);
+        }
+      })
+      .catch(() => {});
+  }, [selectedJobId]);
+
+  const handlePrepare = async (allowDuplicate = false) => {
+    if (!selectedJobId) return;
+    setDuplicateWarning(null);
+    setPreparing(true);
+    setPrepProgress(20);
+
+    const timer = setInterval(() => {
+      setPrepProgress((p) => (p < 85 ? p + 15 : p));
+    }, 500);
+
+    try {
+      const res = await fetch("/api/one-click-apply/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId: selectedJobId,
+          includeCoverLetter: true,
+          templateId,
+          allowDuplicate,
+        }),
+      });
+      const data = await res.json();
+
+      if (res.status === 409 && data.code === "DUPLICATE_APPLICATION") {
+        setDuplicateWarning({
+          existingId: data.existingApplicationId,
+          status: data.existingStatus,
+        });
+        return;
+      }
+
+      if (!res.ok) {
+        toast({ title: "Preparation failed", description: data.error, variant: "error" });
+        return;
+      }
+
+      setPrepProgress(100);
+      setPack(data);
+      toast({
+        title: "Application pack ready for review",
+        description: "Review all documents before submitting externally.",
+        variant: "success",
+      });
+    } finally {
+      clearInterval(timer);
+      setPreparing(false);
+    }
+  };
+
+  const handleConfirmSubmission = async () => {
+    if (!pack) return;
+    setConfirming(true);
+    try {
+      const res = await fetch(`/api/applications/${pack.application.id}/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (!res.ok) {
+        toast({ title: "Could not confirm submission", variant: "error" });
+        return;
+      }
+      const data = await res.json();
+      setPack((prev) =>
+        prev
+          ? {
+              ...prev,
+              application: {
+                ...prev.application,
+                status: data.application.status,
+                userConfirmed: true,
+              },
+            }
+          : null
+      );
+      toast({ title: "Application marked as Submitted!", variant: "success" });
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const copyText = (text: string, label: string) => {
+    navigator.clipboard.writeText(text);
+    toast({ title: `Copied ${label}`, variant: "success" });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">One-Click Apply</h1>
+        <p className="text-sm text-muted-foreground">
+          Prepare a complete, verified application pack in seconds—then review, apply on the
+          official site, and confirm submission honestly.
+        </p>
+      </div>
+
+      {/* Job Selection & Trigger */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Select Target Job</CardTitle>
+          <CardDescription>
+            Choose a job from your discovery feed or analyzer to generate your application pack.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Select
+              value={selectedJobId}
+              onChange={(e) => setSelectedJobId(e.target.value)}
+              options={
+                jobs.length > 0
+                  ? jobs.map((j) => ({
+                      value: j.id,
+                      label: `${j.title} — ${j.company}${
+                        j.matchScore !== null ? ` (${j.matchScore}% match)` : ""
+                      }`,
+                    }))
+                  : [{ value: "", label: "No jobs available — add a job in Job Discovery" }]
+              }
+            />
+            <Select
+              value={templateId}
+              onChange={(e) => setTemplateId(e.target.value)}
+              options={[
+                { value: "ats-minimal", label: "Resume: ATS Minimal" },
+                { value: "modern-professional", label: "Resume: Modern Professional" },
+                { value: "software-engineer", label: "Resume: Software Engineer" },
+                { value: "graduate-fresher", label: "Resume: Graduate / Fresher" },
+              ]}
+            />
+            <Button disabled={preparing || !selectedJobId} onClick={() => handlePrepare(false)}>
+              <Zap className="h-4 w-4" />
+              {preparing ? "Preparing Pack..." : "APPLY NOW (Prepare Pack)"}
+            </Button>
+          </div>
+
+          {preparing && (
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-xs text-muted-foreground">
+                <span>Preparing tailored resume, cover letter, answers &amp; readiness check...</span>
+                <span>{prepProgress}%</span>
+              </div>
+              <Progress value={prepProgress} />
+            </div>
+          )}
+
+          {duplicateWarning && (
+            <div className="flex flex-col justify-between gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm sm:flex-row sm:items-center">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <p className="font-medium">Duplicate Application Warning</p>
+                  <p className="text-xs text-muted-foreground">
+                    You already have an application for this job (status: {duplicateWarning.status}).
+                  </p>
+                </div>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => handlePrepare(true)}>
+                Prepare New Pack Anyway
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Final Review Screen */}
+      {pack && (
+        <div className="space-y-6">
+          {pack.aiNotice && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
+              {pack.aiNotice}
+            </div>
+          )}
+
+          <Card className="border-indigo-500/40">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle>
+                    Final Review: {pack.application.jobTitle} — {pack.application.company}
+                  </CardTitle>
+                  <CardDescription>
+                    ATS Strategy: {pack.atsInfo.platform} ({pack.atsInfo.autofillStrategy})
+                  </CardDescription>
+                </div>
+                <Badge variant={pack.application.userConfirmed ? "success" : "default"}>
+                  Status: {pack.application.status}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              {/* Readiness Checks */}
+              <div className="rounded-xl border border-border bg-muted/30 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold">
+                    Application Readiness ({pack.readiness.score}%)
+                  </span>
+                  <Badge variant={pack.readiness.ready ? "success" : "warning"}>
+                    {pack.readiness.ready ? "Ready to Apply" : "Needs Attention"}
+                  </Badge>
+                </div>
+                <ul className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+                  {pack.readiness.checks.map((c) => (
+                    <li key={c.key} className="flex items-center gap-2">
+                      <CheckCircle2
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          c.passed ? "text-emerald-600" : "text-amber-500"
+                        }`}
+                      />
+                      <span>{c.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* Copy-Ready Personal Details & Documents */}
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div className="space-y-2 rounded-xl border border-border p-4">
+                  <p className="text-sm font-semibold">Copy-Ready Candidate Details</p>
+                  <div className="space-y-1.5 text-xs">
+                    {Object.entries(pack.copyReadyDetails).map(
+                      ([k, v]) =>
+                        v && (
+                          <div key={k} className="flex items-center justify-between gap-2">
+                            <span className="capitalize text-muted-foreground">{k}:</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-medium">{v}</span>
+                              <button
+                                type="button"
+                                aria-label={`Copy ${k}`}
+                                onClick={() => copyText(v, k)}
+                                className="rounded p-1 hover:bg-muted"
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        )
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-3 rounded-xl border border-border p-4">
+                  <p className="text-sm font-semibold">Tailored Documents</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" asChild>
+                      <a
+                        href={`/api/resumes/export?versionId=${pack.resumeVersion.id}&format=pdf`}
+                      >
+                        <Download className="h-3.5 w-3.5" /> Tailored Resume (PDF)
+                      </a>
+                    </Button>
+                    <Button size="sm" variant="outline" asChild>
+                      <a
+                        href={`/api/resumes/export?versionId=${pack.resumeVersion.id}&format=docx`}
+                      >
+                        <Download className="h-3.5 w-3.5" /> Tailored Resume (DOCX)
+                      </a>
+                    </Button>
+                  </div>
+                  {pack.coverLetter && (
+                    <div className="space-y-1.5 pt-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium">Cover Letter</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => copyText(pack.coverLetter!.content, "cover letter")}
+                        >
+                          <Copy className="h-3 w-3" /> Copy
+                        </Button>
+                      </div>
+                      <p className="max-h-28 overflow-auto rounded bg-muted p-2 text-xs text-muted-foreground">
+                        {pack.coverLetter.content}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Prepared Answers */}
+              {pack.answers.length > 0 && (
+                <div className="space-y-3">
+                  <p className="text-sm font-semibold">Prepared Application Answers</p>
+                  {pack.answers.map((ans) => (
+                    <div key={ans.id} className="rounded-xl border border-border p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold">{ans.question}</p>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => copyText(ans.answer, "answer")}
+                        >
+                          <Copy className="h-3 w-3" /> Copy
+                        </Button>
+                      </div>
+                      <p className="mt-1.5 text-muted-foreground">{ans.answer}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Explicit Approval & Submission Gate */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-4">
+                <div className="flex items-start gap-2 text-xs">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+                  <div>
+                    <p className="font-semibold text-foreground">
+                      Step 1: Open Official Page &amp; Submit • Step 2: Confirm Submission
+                    </p>
+                    <p className="text-muted-foreground">
+                      ApplyX AI never submits external applications without your explicit review and
+                      confirmation.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      const extPack = {
+                        applicationId: pack.application.id,
+                        jobTitle: pack.application.jobTitle,
+                        company: pack.application.company,
+                        candidate: pack.copyReadyDetails,
+                        coverLetter: pack.coverLetter?.content ?? "",
+                        answers: pack.answers.map((a) => ({
+                          question: a.question,
+                          answer: a.answer,
+                        })),
+                      };
+                      copyText(JSON.stringify(extPack, null, 2), "Extension Pack JSON");
+                    }}
+                  >
+                    <Copy className="h-4 w-4" /> Copy Extension Pack JSON
+                  </Button>
+                  {isSafeHttpUrl(pack.application.applicationUrl) && pack.application.applicationUrl && (
+                    <Button variant="outline" asChild>
+                      <a
+                        href={pack.application.applicationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <ExternalLink className="h-4 w-4" /> Open Official Application
+                      </a>
+                    </Button>
+                  )}
+                  <Button
+                    disabled={confirming || pack.application.userConfirmed}
+                    onClick={handleConfirmSubmission}
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {pack.application.userConfirmed
+                      ? "Submission Confirmed"
+                      : confirming
+                      ? "Confirming..."
+                      : "I Have Submitted — Mark Submitted"}
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function OneClickApplyPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading...</div>}>
+      <OneClickApplyContent />
+    </Suspense>
+  );
+}
