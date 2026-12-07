@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "ApplyX AI — Assisted Application Copilot",
+  "version": "0.1.0",
+  "description": "Assists with filling supported ATS application forms using your verified ApplyX AI application pack. Never submits without your explicit approval.",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": [
+    "https://boards.greenhouse.io/*",
+    "https://jobs.lever.co/*",
+    "https://jobs.ashbyhq.com/*",
+    "https://apply.workable.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ApplyX AI Copilot"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://boards.greenhouse.io/*",
+        "https://jobs.lever.co/*",
+        "https://jobs.ashbyhq.com/*",
+        "https://apply.workable.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,387 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Select } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/toast";
+import { Download, PenTool, Save } from "lucide-react";
+import type { TailoredResumeContent } from "@/lib/validations/ai";
+
+interface ResumeVersionItem {
+  id: string;
+  title: string;
+  templateId: string;
+  versionNumber: number;
+  contentJson: TailoredResumeContent;
+  missingMetrics: string[];
+}
+
+export default function ResumeBuilderPage() {
+  const { toast } = useToast();
+  const [jobs, setJobs] = useState<Array<{ id: string; title: string; company: string }>>([]);
+  const [versions, setVersions] = useState<ResumeVersionItem[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState("");
+  const [templateId, setTemplateId] = useState("ats-minimal");
+  const [customTitle, setCustomTitle] = useState("");
+  const [jobDesc, setJobDesc] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [version, setVersion] = useState<ResumeVersionItem | null>(null);
+  const [baseline, setBaseline] = useState<TailoredResumeContent | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [editableSummary, setEditableSummary] = useState("");
+
+  useEffect(() => {
+    fetch("/api/jobs?limit=50")
+      .then((r) => r.json())
+      .then((d) => setJobs(d.jobs ?? []))
+      .catch(() => {});
+
+    fetch("/api/ai/tailor-resume")
+      .then((r) => r.json())
+      .then((d) => {
+        const list = d.versions ?? [];
+        setVersions(list);
+        if (list[0]) {
+          setVersion(list[0]);
+          setEditableSummary(list[0].contentJson?.summary ?? "");
+        }
+        if (d.profile) {
+          setBaseline({
+            fullName: d.profile.fullName ?? d.profile.email,
+            email: d.profile.email,
+            phone: d.profile.phone,
+            location: d.profile.location,
+            links: [d.profile.linkedinUrl, d.profile.githubUrl, d.profile.portfolioUrl].filter(Boolean),
+            summary: d.profile.summary ?? "",
+            skills: (d.profile.skills ?? []).map((s: { name: string }) => s.name),
+            experiences: (d.profile.experiences ?? []).map((e: { company: string; title: string; location: string | null; startDate: string | null; endDate: string | null; highlights: string[] }) => ({
+              company: e.company,
+              title: e.title,
+              location: e.location,
+              startDate: e.startDate,
+              endDate: e.endDate,
+              highlights: e.highlights,
+            })),
+            projects: (d.profile.projects ?? []).map((p: { name: string; technologies: string[]; highlights: string[] }) => ({
+              name: p.name,
+              technologies: p.technologies,
+              highlights: p.highlights,
+            })),
+            educations: (d.profile.educations ?? []).map((ed: { institution: string; degree: string; fieldOfStudy: string | null; endDate: string | null; gpa: string | null }) => ({
+              institution: ed.institution,
+              degree: ed.degree,
+              fieldOfStudy: ed.fieldOfStudy,
+              endDate: ed.endDate,
+              gpa: ed.gpa,
+            })),
+            certifications: [],
+            missingKeywords: [],
+            missingMetricsQuestions: [],
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setAiNotice(null);
+    try {
+      const res = await fetch("/api/ai/tailor-resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId: selectedJobId || undefined,
+          jobTitle: customTitle || undefined,
+          jobDescription: jobDesc || undefined,
+          templateId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast({ title: "Generation failed", description: data.error, variant: "error" });
+        return;
+      }
+      setVersion(data.version);
+      setEditableSummary(data.version.contentJson?.summary ?? "");
+      if (data.baseline) setBaseline(data.baseline);
+      setAiNotice(data.aiNotice ?? null);
+      setVersions((prev) => [data.version, ...prev]);
+      toast({ title: "Tailored resume generated!", variant: "success" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!version) return;
+    setSavingEdit(true);
+    try {
+      const updatedContent: TailoredResumeContent = {
+        ...version.contentJson,
+        summary: editableSummary,
+      };
+      const res = await fetch("/api/ai/tailor-resume", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          versionId: version.id,
+          contentJson: updatedContent,
+        }),
+      });
+      if (!res.ok) {
+        toast({ title: "Failed to save edits", variant: "error" });
+        return;
+      }
+      const data = await res.json();
+      setVersion(data.version);
+      toast({ title: "Resume version updated!", variant: "success" });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">AI Resume Builder</h1>
+        <p className="text-sm text-muted-foreground">
+          Generate factually grounded, job-tailored resumes across 4 templates, compare against your
+          original profile, edit, and export PDF or DOCX.
+        </p>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Configure Tailored Resume</CardTitle>
+          <CardDescription>
+            Zero fabricated facts: missing metrics are flagged as questions for you to supply.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleGenerate} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Select
+                value={selectedJobId}
+                onChange={(e) => setSelectedJobId(e.target.value)}
+                options={[
+                  { value: "", label: "Optional: Select saved/discovered job..." },
+                  ...jobs.map((j) => ({ value: j.id, label: `${j.title} — ${j.company}` })),
+                ]}
+              />
+              <Select
+                value={templateId}
+                onChange={(e) => setTemplateId(e.target.value)}
+                options={[
+                  { value: "ats-minimal", label: "Template: ATS Minimal" },
+                  { value: "modern-professional", label: "Template: Modern Professional" },
+                  { value: "software-engineer", label: "Template: Software Engineer" },
+                  { value: "graduate-fresher", label: "Template: Graduate / Fresher" },
+                ]}
+              />
+              <Input
+                placeholder="Target Role Title (if no job selected)"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+              />
+            </div>
+            {!selectedJobId && (
+              <Textarea
+                placeholder="Paste target job description (optional)..."
+                value={jobDesc}
+                onChange={(e) => setJobDesc(e.target.value)}
+              />
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" disabled={loading}>
+                <PenTool className="h-4 w-4" />
+                {loading ? "Tailoring Resume..." : "Generate Tailored Resume"}
+              </Button>
+              {versions.length > 0 && (
+                <Select
+                  className="w-72"
+                  value={version?.id ?? ""}
+                  onChange={(e) => {
+                    const found = versions.find((v) => v.id === e.target.value);
+                    if (found) {
+                      setVersion(found);
+                      setEditableSummary(found.contentJson?.summary ?? "");
+                    }
+                  }}
+                  options={versions.map((v) => ({
+                    value: v.id,
+                    label: `v${v.versionNumber}: ${v.title}`,
+                  }))}
+                />
+              )}
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      {aiNotice && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
+          {aiNotice}
+        </div>
+      )}
+
+      {version && (
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Card className="lg:col-span-2">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <div>
+                <CardTitle>Tailored Resume — {version.title}</CardTitle>
+                <CardDescription>
+                  Template: {version.templateId} • v{version.versionNumber}
+                </CardDescription>
+              </div>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" asChild>
+                  <a href={`/api/resumes/export?versionId=${version.id}&format=pdf`}>
+                    <Download className="h-3.5 w-3.5" /> PDF
+                  </a>
+                </Button>
+                <Button size="sm" variant="outline" asChild>
+                  <a href={`/api/resumes/export?versionId=${version.id}&format=docx`}>
+                    <Download className="h-3.5 w-3.5" /> DOCX
+                  </a>
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+                <label className="text-xs font-semibold">Edit Tailored Summary</label>
+                <Textarea
+                  value={editableSummary}
+                  onChange={(e) => setEditableSummary(e.target.value)}
+                />
+                <Button size="sm" variant="outline" disabled={savingEdit} onClick={handleSaveEdit}>
+                  <Save className="h-3.5 w-3.5" /> {savingEdit ? "Saving..." : "Save Edits"}
+                </Button>
+              </div>
+
+              <div className="space-y-4 rounded-lg border border-border bg-white p-6 text-slate-900">
+                <div>
+                  <h2 className="text-xl font-bold">{version.contentJson.fullName}</h2>
+                  <p className="text-xs text-slate-600">
+                    {[
+                      version.contentJson.email,
+                      version.contentJson.phone,
+                      version.contentJson.location,
+                      ...version.contentJson.links,
+                    ]
+                      .filter(Boolean)
+                      .join(" | ")}
+                  </p>
+                </div>
+                {version.contentJson.summary && (
+                  <div>
+                    <h3 className="border-b border-slate-200 pb-1 text-xs font-bold uppercase tracking-wider text-indigo-700">
+                      Summary
+                    </h3>
+                    <p className="mt-1.5 text-sm">{version.contentJson.summary}</p>
+                  </div>
+                )}
+                {version.contentJson.skills.length > 0 && (
+                  <div>
+                    <h3 className="border-b border-slate-200 pb-1 text-xs font-bold uppercase tracking-wider text-indigo-700">
+                      Skills (Prioritized for Role)
+                    </h3>
+                    <p className="mt-1.5 text-xs">{version.contentJson.skills.join(" • ")}</p>
+                  </div>
+                )}
+                {version.contentJson.experiences.length > 0 && (
+                  <div>
+                    <h3 className="border-b border-slate-200 pb-1 text-xs font-bold uppercase tracking-wider text-indigo-700">
+                      Experience
+                    </h3>
+                    <div className="mt-2 space-y-2.5">
+                      {version.contentJson.experiences.map((e, i) => (
+                        <div key={i}>
+                          <p className="text-sm font-semibold">
+                            {e.title} — {e.company}
+                          </p>
+                          <ul className="mt-1 list-disc pl-4 text-xs text-slate-700">
+                            {e.highlights.map((h, j) => (
+                              <li key={j}>{h}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>Original vs. Tailored Comparison</CardTitle>
+                <CardDescription>Meaningful changes from your master profile</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div>
+                  <p className="font-semibold">Skill Order</p>
+                  <p className="mt-1 text-muted-foreground">
+                    <strong>Original:</strong>{" "}
+                    {baseline?.skills.slice(0, 6).join(", ") || "None listed"}
+                  </p>
+                  <p className="mt-1 text-indigo-600 dark:text-indigo-400">
+                    <strong>Tailored:</strong>{" "}
+                    {version.contentJson.skills.slice(0, 6).join(", ") || "None"}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-semibold">Summary Updated</p>
+                  <p className="mt-1 text-muted-foreground">
+                    {baseline?.summary !== version.contentJson.summary
+                      ? "Tailored summary differs from master profile."
+                      : "Matches master profile summary."}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Factuality &amp; Keyword Notes</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4 text-sm">
+                <div>
+                  <p className="font-medium">Missing Keywords</p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {version.contentJson.missingKeywords.map((k) => (
+                      <Badge key={k} variant="warning">
+                        {k}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <p className="font-medium">Metrics Needed (Not Invented)</p>
+                  {version.missingMetrics.length === 0 ? (
+                    <p className="mt-1 text-xs text-muted-foreground">No missing metric prompts.</p>
+                  ) : (
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                      {version.missingMetrics.map((q, i) => (
+                        <li key={i}>{q}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
