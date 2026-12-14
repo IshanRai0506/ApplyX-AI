@@ -135,6 +135,34 @@ function OneClickApplyContent() {
     }
   };
 
+  const handleMarkPortalOpened = async () => {
+    if (!pack || pack.application.status !== "READY_TO_APPLY") return;
+    const res = await fetch(`/api/applications/${pack.application.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "AWAITING_SUBMISSION" }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setPack((prev) =>
+        prev
+          ? {
+              ...prev,
+              application: {
+                ...prev.application,
+                status: data.application.status,
+              },
+            }
+          : null
+      );
+      toast({
+        title: "Marked as Opened Application Portal",
+        description: "Status is Awaiting Submission until you confirm submitting.",
+        variant: "success",
+      });
+    }
+  };
+
   const handleConfirmSubmission = async () => {
     if (!pack) return;
     setConfirming(true);
@@ -423,7 +451,7 @@ function OneClickApplyContent() {
                     <Copy className="h-4 w-4" /> Copy Extension Pack JSON
                   </Button>
                   {isSafeHttpUrl(pack.application.applicationUrl) && pack.application.applicationUrl && (
-                    <Button variant="outline" asChild>
+                    <Button variant="outline" asChild onClick={handleMarkPortalOpened}>
                       <a
                         href={pack.application.applicationUrl}
                         target="_blank"
@@ -433,6 +461,14 @@ function OneClickApplyContent() {
                       </a>
                     </Button>
                   )}
+                  {pack.application.status === "READY_TO_APPLY" && (
+                    <Button variant="outline" onClick={handleMarkPortalOpened}>
+                      Opened Application Portal
+                    </Button>
+                  )}
+                  <Badge variant="outline">
+                    Status: {pack.application.status.replace(/_/g, " ")}
+                  </Badge>
                   <Button
                     disabled={confirming || pack.application.userConfirmed}
                     onClick={handleConfirmSubmission}

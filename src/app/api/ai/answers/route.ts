@@ -1,10 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { hasExternalAiConsent } from "@/lib/ai-consent";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { applicationAnswerOutputSchema } from "@/lib/validations/ai";
-import { AiNotConfiguredError, runStructuredAi } from "@/services/ai/client";
+import { AiNotConfiguredError, AiServiceError, runStructuredAi } from "@/services/ai/client";
+import { buildDeterministicApplicationAnswer } from "@/services/ai/fallbacks";
+import { redactCandidateProfileForAi, redactTextPii } from "@/services/ai/pii-redaction";
 
 const answerRequestSchema = z.object({
   question: z.string().trim().min(3).max(500),
@@ -13,6 +16,8 @@ const answerRequestSchema = z.object({
   tone: z.enum(["PROFESSIONAL", "CONCISE", "DETAILED", "CONFIDENT"]).optional().default("PROFESSIONAL"),
   action: z.enum(["GENERATE", "SHORTEN", "EXPAND"]).optional().default("GENERATE"),
   existingAnswer: z.string().trim().max(4000).optional(),
+  aiConsent: z.boolean().optional(),
+  localOnly: z.boolean().optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -53,8 +58,53 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Candidate profile not found." }, { status: 400 });
   }
 
+  if (parsed.data.localOnly) {
+    const fallback = buildDeterministicApplicationAnswer({
+      question: parsed.data.question,
+      existingAnswer: parsed.data.existingAnswer,
+      tone: parsed.data.tone,
+      action: parsed.data.action,
+      profile: context.profile,
+      job: context.job,
+    });
+    const saved = await withUserDb(auth.user.id, (tx) =>
+      tx.applicationAnswer.create({
+        data: {
+          userId: auth.user.id,
+          applicationId: parsed.data.applicationId ?? null,
+          jobId: parsed.data.jobId ?? null,
+          question: parsed.data.question,
+          answer: fallback.answer,
+          tone: parsed.data.tone,
+          provenance: "USER_PROVIDED",
+          userApproved: false,
+        },
+      })
+    );
+    return NextResponse.json({
+      answerRecord: saved,
+      groundedFactsUsed: fallback.groundedFactsUsed,
+      provider: "deterministic",
+      isFallback: true,
+      notice: "Drafted locally from your saved profile without sending data to external AI providers.",
+    });
+  }
+
+  if (!hasExternalAiConsent(request, parsed.data.aiConsent, auth.user)) {
+    return NextResponse.json(
+      {
+        error:
+          "Explicit user consent is required before sending your profile information to an external AI provider.",
+        code: "AI_CONSENT_REQUIRED",
+      },
+      { status: 403 }
+    );
+  }
+
+  const redactedProfile = redactCandidateProfileForAi(context.profile);
+
   try {
-    const { data } = await runStructuredAi({
+    const { data, provider } = await runStructuredAi({
       userId: auth.user.id,
       service: "application_answer",
       schema: applicationAnswerOutputSchema,
@@ -65,15 +115,9 @@ RULES:
 1. Never invent personal experiences, metrics, or skills.
 2. Ground the answer strictly in CANDIDATE_PROFILE.
 Return JSON: { answer: string, groundedFactsUsed: string[] }.`,
-      userPrompt: `QUESTION: ${parsed.data.question}\nEXISTING_ANSWER: ${
-        parsed.data.existingAnswer ?? "None"
-      }\nTARGET_JOB: ${context.job ? `${context.job.title} at ${context.job.company}` : "General"}\nCANDIDATE_PROFILE: ${JSON.stringify({
-        fullName: context.profile.fullName,
-        summary: context.profile.summary,
-        skills: context.profile.skills.map((s) => s.name),
-        experiences: context.profile.experiences.map((e) => ({ title: e.title, company: e.company, highlights: e.highlights })),
-        projects: context.profile.projects.map((p) => ({ name: p.name, technologies: p.technologies, highlights: p.highlights })),
-      })}`,
+      userPrompt: `QUESTION: ${redactTextPii(parsed.data.question)}\nEXISTING_ANSWER: ${
+        redactTextPii(parsed.data.existingAnswer) || "None"
+      }\nTARGET_JOB: ${context.job ? `${context.job.title} at ${context.job.company}` : "General"}\nCANDIDATE_PROFILE: ${JSON.stringify(redactedProfile)}`,
     });
 
     const saved = await withUserDb(auth.user.id, (tx) =>
@@ -94,10 +138,43 @@ Return JSON: { answer: string, groundedFactsUsed: string[] }.`,
     return NextResponse.json({
       answerRecord: saved,
       groundedFactsUsed: data.groundedFactsUsed,
+      provider,
+      isFallback: false,
     });
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) {
-      return NextResponse.json({ error: err.message, code: "AI_NOT_CONFIGURED" }, { status: 503 });
+    if (err instanceof AiNotConfiguredError || err instanceof AiServiceError) {
+      const fallback = buildDeterministicApplicationAnswer({
+        question: parsed.data.question,
+        existingAnswer: parsed.data.existingAnswer,
+        tone: parsed.data.tone,
+        action: parsed.data.action,
+        profile: context.profile,
+        job: context.job,
+      });
+
+      const saved = await withUserDb(auth.user.id, (tx) =>
+        tx.applicationAnswer.create({
+          data: {
+            userId: auth.user.id,
+            applicationId: parsed.data.applicationId ?? null,
+            jobId: parsed.data.jobId ?? null,
+            question: parsed.data.question,
+            answer: fallback.answer,
+            tone: parsed.data.tone,
+            provenance: "USER_PROVIDED",
+            userApproved: false,
+          },
+        })
+      );
+
+      return NextResponse.json({
+        answerRecord: saved,
+        groundedFactsUsed: fallback.groundedFactsUsed,
+        provider: "deterministic",
+        isFallback: true,
+        notice:
+          "Drafted from your saved profile because no live AI provider was available. Please review before submitting.",
+      });
     }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to generate answer." },

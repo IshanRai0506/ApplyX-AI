@@ -9,6 +9,7 @@ import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { MessageSquareText, Send } from "lucide-react";
 
 interface InterviewQuestionItem {
@@ -39,6 +40,9 @@ export default function InterviewsPage() {
   const [interviewType, setInterviewType] = useState("MIXED");
   const [jobDescription, setJobDescription] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [providerUsed, setProviderUsed] = useState<string | null>(null);
+  const [consentRequired, setConsentRequired] = useState(false);
   const [creating, setCreating] = useState(false);
 
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
@@ -56,23 +60,33 @@ export default function InterviewsPage() {
     loadSessions();
   }, []);
 
-  const handleCreateSession = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const createSession = async (localOnly = false) => {
     setCreating(true);
     setErrorMsg(null);
+    setFallbackNotice(null);
+    setConsentRequired(false);
     try {
       const res = await fetch("/api/interviews", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roleTitle, company, interviewType, jobDescription }),
+        body: JSON.stringify({ roleTitle, company, interviewType, jobDescription, localOnly }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 403 && data.code === "AI_CONSENT_REQUIRED") {
+          setConsentRequired(true);
+        }
         setErrorMsg(data.error || "Could not create interview session.");
         toast({ title: "Could not create session", description: data.error, variant: "error" });
         return;
       }
-      toast({ title: "Interview prep session ready!", variant: "success" });
+      setProviderUsed(data.provider ?? null);
+      setFallbackNotice(data.isFallback ? data.notice ?? "Generated from a structured role template." : null);
+      toast({
+        title: data.isFallback ? "Interview prep session ready (template fallback)" : "Interview prep session ready!",
+        description: data.isFallback ? data.notice : undefined,
+        variant: data.isFallback ? "default" : "success",
+      });
       setRoleTitle("");
       setCompany("");
       setJobDescription("");
@@ -80,6 +94,11 @@ export default function InterviewsPage() {
     } finally {
       setCreating(false);
     }
+  };
+
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await createSession(false);
   };
 
   const handleFeedback = async (questionId: string) => {
@@ -97,7 +116,13 @@ export default function InterviewsPage() {
         toast({ title: "Feedback failed", description: data.error, variant: "error" });
         return;
       }
-      toast({ title: "AI feedback received!", variant: "success" });
+      setProviderUsed(data.provider ?? null);
+      setFallbackNotice(data.isFallback ? data.notice ?? "Evaluated with a structured rubric." : null);
+      toast({
+        title: data.isFallback ? "Structured rubric feedback ready (fallback)" : "AI feedback received!",
+        description: data.isFallback ? data.notice : undefined,
+        variant: data.isFallback ? "default" : "success",
+      });
       await loadSessions();
     } finally {
       setSubmittingId(null);
@@ -113,6 +138,45 @@ export default function InterviewsPage() {
           sample frameworks and answer feedback.
         </p>
       </div>
+
+      {fallbackNotice && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          {fallbackNotice}
+        </div>
+      )}
+      {consentRequired && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+          <span>
+            Accept <strong>External AI Processing Consent</strong> to send PII-redacted career
+            details to Google Gemini, or generate locally without external AI.
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              onClick={async () => {
+                await fetch("/api/ai/consent", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ decision: "ACCEPT" }),
+                });
+                await createSession(false);
+              }}
+            >
+              Accept &amp; Retry with Gemini
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => createSession(true)}>
+              Generate Locally (No External AI)
+            </Button>
+          </div>
+        </div>
+      )}
+      {providerUsed && (
+        <div className="text-xs text-muted-foreground">
+          Source: <span className="font-medium uppercase">{providerUsed}</span>
+        </div>
+      )}
+
+      <AiConsentBanner />
 
       <Card>
         <CardHeader>

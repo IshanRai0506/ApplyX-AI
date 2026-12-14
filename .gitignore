@@ -161,3 +161,5 @@ test-results/
 playwright-report/
 blob-report/
 *.bak
+.vercel
+.env*

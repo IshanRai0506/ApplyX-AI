@@ -12,8 +12,8 @@ export const parsedResumeSchema = z.object({
       githubUrl: z.string().nullable().optional(),
       portfolioUrl: z.string().nullable().optional(),
     })
-    .optional()
-    .default({}),
+    .nullish()
+    .transform((v) => v ?? {}),
   educations: z
     .array(
       z.object({
@@ -25,7 +25,8 @@ export const parsedResumeSchema = z.object({
         gpa: z.string().nullable().optional(),
       })
     )
-    .default([]),
+    .nullish()
+    .transform((v) => v ?? []),
   experiences: z
     .array(
       z.object({
@@ -34,38 +35,48 @@ export const parsedResumeSchema = z.object({
         location: z.string().nullable().optional(),
         startDate: z.string().nullable().optional(),
         endDate: z.string().nullable().optional(),
-        isCurrent: z.boolean().optional().default(false),
-        highlights: z.array(z.string()).default([]),
+        isCurrent: z.boolean().nullish().transform((v) => Boolean(v)),
+        highlights: z.array(z.string()).nullish().transform((v) => v ?? []),
       })
     )
-    .default([]),
+    .nullish()
+    .transform((v) => v ?? []),
   projects: z
     .array(
       z.object({
         name: z.string(),
         description: z.string().nullable().optional(),
-        technologies: z.array(z.string()).default([]),
-        highlights: z.array(z.string()).default([]),
+        technologies: z.array(z.string()).nullish().transform((v) => v ?? []),
+        highlights: z.array(z.string()).nullish().transform((v) => v ?? []),
       })
     )
-    .default([]),
-  skills: z
-    .object({
-      technical: z.array(z.string()).default([]),
-      soft: z.array(z.string()).default([]),
-      tools: z.array(z.string()).default([]),
+    .nullish()
+    .transform((v) => v ?? []),
+  skills: z.preprocess(
+    (val) => {
+      if (Array.isArray(val)) {
+        return { technical: val.filter((x): x is string => typeof x === "string"), soft: [], tools: [] };
+      }
+      if (val && typeof val === "object") return val;
+      return { technical: [], soft: [], tools: [] };
+    },
+    z.object({
+      technical: z.array(z.string()).nullish().transform((v) => v ?? []),
+      soft: z.array(z.string()).nullish().transform((v) => v ?? []),
+      tools: z.array(z.string()).nullish().transform((v) => v ?? []),
     })
-    .default({ technical: [], soft: [], tools: [] }),
+  ),
   certifications: z
     .array(
       z.object({
         name: z.string(),
-        issuer: z.string().optional().default("Unknown"),
+        issuer: z.string().nullish().transform((v) => v ?? "Unknown"),
         issueDate: z.string().nullable().optional(),
       })
     )
-    .default([]),
-  achievements: z.array(z.string()).default([]),
+    .nullish()
+    .transform((v) => v ?? []),
+  achievements: z.array(z.string()).nullish().transform((v) => v ?? []),
 });
 
 export type ParsedResumeData = z.infer<typeof parsedResumeSchema>;
@@ -139,14 +150,30 @@ export const applicationAnswerOutputSchema = z.object({
   groundedFactsUsed: z.array(z.string()).default([]),
 });
 
+const INTERVIEW_CATEGORIES = new Set([
+  "TECHNICAL",
+  "HR",
+  "BEHAVIORAL",
+  "PROJECT",
+  "ROLE_SPECIFIC",
+] as const);
+
 export const interviewQuestionsOutputSchema = z.object({
   questions: z
     .array(
       z.object({
-        category: z.enum(["TECHNICAL", "HR", "BEHAVIORAL", "PROJECT", "ROLE_SPECIFIC"]),
-        question: z.string(),
-        framework: z.string(),
-        sampleAnswer: z.string(),
+        category: z.preprocess((val) => {
+          const upper = typeof val === "string" ? val.trim().toUpperCase().replace(/\s+/g, "_") : "TECHNICAL";
+          if (INTERVIEW_CATEGORIES.has(upper as "TECHNICAL")) return upper;
+          if (upper.includes("BEHAV")) return "BEHAVIORAL";
+          if (upper.includes("PROJ")) return "PROJECT";
+          if (upper.includes("HR") || upper.includes("CULTURE")) return "HR";
+          if (upper.includes("ROLE")) return "ROLE_SPECIFIC";
+          return "TECHNICAL";
+        }, z.enum(["TECHNICAL", "HR", "BEHAVIORAL", "PROJECT", "ROLE_SPECIFIC"])),
+        question: z.string().min(1),
+        framework: z.string().nullish().transform((v) => v || "STAR (Situation, Task, Action, Result)"),
+        sampleAnswer: z.string().nullish().transform((v) => v || "Ground your answer in verified experience."),
       })
     )
     .min(1),

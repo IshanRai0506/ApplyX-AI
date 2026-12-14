@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { createJobSchema, jobFilterSchema } from "@/lib/validations/job";
+import { buildJobSearchWhere, getFreshnessCutoff } from "@/lib/jobs/search";
 import { detectAtsPlatform } from "@/services/applications/readiness";
 
 export async function GET(request: NextRequest) {
@@ -30,27 +31,33 @@ export async function GET(request: NextRequest) {
     employmentType,
     experienceLevel,
     skill,
+    freshness,
     sort,
     page,
     limit,
   } = parsed.data;
 
+  const freshnessCutoff = getFreshnessCutoff(freshness);
+  const searchWhere = buildJobSearchWhere(q);
+
+  const andConditions: Prisma.JobWhereInput[] = [
+    { OR: [{ isPublic: true }, { userId: auth.user.id }] },
+  ];
+  if (searchWhere) {
+    andConditions.push(searchWhere);
+  }
+  if (freshnessCutoff) {
+    andConditions.push({
+      OR: [
+        { postedAt: { gte: freshnessCutoff } },
+        { postedAt: null, createdAt: { gte: freshnessCutoff } },
+      ],
+    });
+  }
+
   const where: Prisma.JobWhereInput = {
     isExpired: false,
-    OR: [{ isPublic: true }, { userId: auth.user.id }],
-    ...(q
-      ? {
-          AND: [
-            {
-              OR: [
-                { title: { contains: q, mode: "insensitive" } },
-                { company: { contains: q, mode: "insensitive" } },
-                { description: { contains: q, mode: "insensitive" } },
-              ],
-            },
-          ],
-        }
-      : {}),
+    AND: andConditions,
     ...(company ? { company: { contains: company, mode: "insensitive" } } : {}),
     ...(country ? { country: { contains: country, mode: "insensitive" } } : {}),
     ...(location ? { location: { contains: location, mode: "insensitive" } } : {}),
@@ -99,14 +106,35 @@ export async function GET(request: NextRequest) {
   const savedSet = new Set(data.savedIds.map((s) => s.jobId));
   const matchMap = new Map(data.matches.map((m) => [m.jobId, m.overallScore]));
 
-  const enriched = data.jobs.map((j) => ({
-    ...j,
-    isSaved: savedSet.has(j.id),
-    matchScore: matchMap.get(j.id) ?? null,
-  }));
+  const nowMs = Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000;
+
+  const getRecencyInfo = (postedAt: Date | null) => {
+    if (!postedAt) return { ageCategory: "UNKNOWN" as const, tier: 2 };
+    const ageMs = Math.max(0, nowMs - postedAt.getTime());
+    if (ageMs <= sevenDaysMs) return { ageCategory: "RECENT_7D" as const, tier: 0 };
+    if (ageMs <= fourteenDaysMs) return { ageCategory: "RECENT_14D" as const, tier: 1 };
+    return { ageCategory: "OLDER" as const, tier: 2 };
+  };
+
+  const enriched = data.jobs.map((j) => {
+    const recency = getRecencyInfo(j.postedAt);
+    return {
+      ...j,
+      isSaved: savedSet.has(j.id),
+      matchScore: matchMap.get(j.id) ?? null,
+      ageCategory: recency.ageCategory,
+      recencyTier: recency.tier,
+      lastVerifiedAt: j.lastVerifiedAt ?? j.updatedAt,
+    };
+  });
 
   if (sort === "best_match") {
-    enriched.sort((a, b) => (b.matchScore ?? -1) - (a.matchScore ?? -1));
+    enriched.sort((a, b) => {
+      if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
+      return (b.matchScore ?? -1) - (a.matchScore ?? -1);
+    });
   }
 
   return NextResponse.json({

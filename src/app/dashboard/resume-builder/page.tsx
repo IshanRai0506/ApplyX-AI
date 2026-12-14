@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { Download, PenTool, Save } from "lucide-react";
 import type { TailoredResumeContent } from "@/lib/validations/ai";
 
@@ -113,7 +114,13 @@ export default function ResumeBuilderPage() {
       if (data.baseline) setBaseline(data.baseline);
       setAiNotice(data.aiNotice ?? null);
       setVersions((prev) => [data.version, ...prev]);
-      toast({ title: "Tailored resume generated!", variant: "success" });
+      toast({
+        title: data.isFallback
+          ? "Resume tailored locally (deterministic fallback)"
+          : `Tailored resume generated via ${data.provider ?? "AI"}!`,
+        description: data.isFallback ? data.aiNotice : undefined,
+        variant: data.isFallback ? "default" : "success",
+      });
     } finally {
       setLoading(false);
     }
@@ -156,6 +163,8 @@ export default function ResumeBuilderPage() {
           original profile, edit, and export PDF or DOCX.
         </p>
       </div>
+
+      <AiConsentBanner />
 
       <Card>
         <CardHeader>

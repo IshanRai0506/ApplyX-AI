@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { requirePageUser, ensureUserProfile } from "@/lib/auth";
-import { prisma, withUserDb } from "@/lib/prisma";
+import { requirePageUser } from "@/lib/auth";
+import { withUserDb } from "@/lib/prisma";
+import { logger } from "@/lib/logger";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -52,59 +53,94 @@ export default async function DashboardOverviewPage() {
   let savedJobsCount = 0;
   let avgMatchScore = 0;
   let latestDiscovery: { status: string; newJobs: number; finishedAt: Date | null } | null = null;
-  let dbError = false;
+  let dbErrorMessage: string | null = null;
 
   try {
-    await ensureUserProfile(user);
     const todayStart = new Date();
     todayStart.setUTCHours(0, 0, 0, 0);
 
-    const [userData, pubCount, todayCount, lastRun] = await Promise.all([
-      withUserDb(user.id, async (tx) => {
-        const [profile, apps, allApps, jobMatches, savedCount, upcomingReminders, logs] = await Promise.all([
-          tx.profile.findUnique({
-            where: { userId: user.id },
-            include: {
-              educations: true,
-              experiences: true,
-              projects: true,
-              skills: true,
-              resumes: true,
-            },
-          }),
-          tx.application.findMany({
-            where: { userId: user.id },
-            orderBy: { updatedAt: "desc" },
-            take: 5,
-          }),
-          tx.application.findMany({
-            where: { userId: user.id },
-            select: { status: true },
-          }),
-          tx.jobMatch.findMany({
-            where: { userId: user.id },
-            orderBy: { overallScore: "desc" },
-            take: 25,
-            include: { job: { select: { id: true, title: true, company: true, location: true } } },
-          }),
-          tx.savedJob.count({ where: { userId: user.id } }),
-          tx.reminder.findMany({
-            where: { userId: user.id, completed: false },
-            orderBy: { dueAt: "asc" },
-            take: 4,
-          }),
-          tx.aiUsageLog.findMany({
-            where: { userId: user.id },
-            orderBy: { createdAt: "desc" },
-            take: 5,
-          }),
-        ]);
-        return { profile, apps, allApps, jobMatches, savedCount, upcomingReminders, logs };
-      }),
-      prisma.job.count({ where: { isPublic: true, isExpired: false } }),
-      prisma.job.count({ where: { isPublic: true, isExpired: false, createdAt: { gte: todayStart } } }),
-      prisma.discoveryRun.findFirst({ orderBy: { startedAt: "desc" } }),
-    ]);
+    const userData = await withUserDb(user.id, async (tx) => {
+      let profile = await tx.profile.findUnique({
+        where: { userId: user.id },
+        include: {
+          educations: true,
+          experiences: true,
+          projects: true,
+          skills: true,
+          resumes: true,
+        },
+      });
+
+      if (!profile) {
+        await tx.profile.create({
+          data: { userId: user.id, email: user.email },
+        });
+        profile = await tx.profile.findUnique({
+          where: { userId: user.id },
+          include: {
+            educations: true,
+            experiences: true,
+            projects: true,
+            skills: true,
+            resumes: true,
+          },
+        });
+      }
+
+      const [
+        apps,
+        allApps,
+        jobMatches,
+        savedCount,
+        upcomingReminders,
+        logs,
+        pubCount,
+        todayCount,
+        lastRun,
+      ] = await Promise.all([
+        tx.application.findMany({
+          where: { userId: user.id },
+          orderBy: { updatedAt: "desc" },
+          take: 5,
+        }),
+        tx.application.findMany({
+          where: { userId: user.id },
+          select: { status: true },
+        }),
+        tx.jobMatch.findMany({
+          where: { userId: user.id },
+          orderBy: { overallScore: "desc" },
+          take: 25,
+          include: { job: { select: { id: true, title: true, company: true, location: true } } },
+        }),
+        tx.savedJob.count({ where: { userId: user.id } }),
+        tx.reminder.findMany({
+          where: { userId: user.id, completed: false },
+          orderBy: { dueAt: "asc" },
+          take: 4,
+        }),
+        tx.aiUsageLog.findMany({
+          where: { userId: user.id },
+          orderBy: { createdAt: "desc" },
+          take: 5,
+        }),
+        tx.job.count({ where: { isPublic: true, isExpired: false } }),
+        tx.job.count({ where: { isPublic: true, isExpired: false, createdAt: { gte: todayStart } } }),
+        tx.discoveryRun.findFirst({ orderBy: { startedAt: "desc" } }),
+      ]);
+      return {
+        profile,
+        apps,
+        allApps,
+        jobMatches,
+        savedCount,
+        upcomingReminders,
+        logs,
+        pubCount,
+        todayCount,
+        lastRun,
+      };
+    });
 
     profileData = userData.profile;
     applications = userData.apps;
@@ -117,17 +153,34 @@ export default async function DashboardOverviewPage() {
     savedJobsCount = userData.savedCount;
     reminders = userData.upcomingReminders;
     aiLogs = userData.logs;
-    publicJobsCount = pubCount;
-    jobsTodayCount = todayCount;
-    latestDiscovery = lastRun;
+    publicJobsCount = userData.pubCount;
+    jobsTodayCount = userData.todayCount;
+    latestDiscovery = userData.lastRun;
     if (userData.jobMatches.length > 0) {
       avgMatchScore = Math.round(
         userData.jobMatches.reduce((acc, m) => acc + m.overallScore, 0) /
           userData.jobMatches.length
       );
     }
-  } catch {
-    dbError = true;
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? "UNKNOWN";
+    if (code === "P2028") {
+      dbErrorMessage = "Database query timed out on cold start (P2028). Refresh the page to retry.";
+    } else if (code === "P1000" || code === "P1001") {
+      dbErrorMessage = `Database authentication or network connectivity failed (${code}). Check DATABASE_URL.`;
+    } else if (code === "P2021" || code === "42P01") {
+      dbErrorMessage = `Database schema tables are missing (${code}). Run npx prisma db push.`;
+    } else if (code === "42501") {
+      dbErrorMessage = "Database Row-Level Security denied access (42501). Ensure prisma/rls.sql is applied.";
+    } else {
+      dbErrorMessage = `Database query failed (${code}). Check server logs for details.`;
+    }
+    logger.error("Dashboard database query failed", {
+      userId: user.id,
+      errorName: err instanceof Error ? err.name : "Unknown",
+      errorCode: code,
+      message: err instanceof Error ? err.message.replace(/postgresql:\/\/[^\s]+/gi, "[REDACTED_DB_URL]") : "Unknown",
+    });
   }
 
   const completionChecks = [
@@ -170,10 +223,12 @@ export default async function DashboardOverviewPage() {
         </div>
       </div>
 
-      {dbError && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-300">
-          Database connection is not configured or unreachable. Configure{" "}
-          <code>DATABASE_URL</code> and run Prisma migrations to persist data.
+      {dbErrorMessage && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-300"
+        >
+          {dbErrorMessage}
         </div>
       )}
 

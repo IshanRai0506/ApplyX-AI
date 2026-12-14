@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { hasExternalAiConsent } from "@/lib/ai-consent";
 import { requireApiUser, ensureUserProfile } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -62,6 +63,27 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: validation.error }, { status: 400 });
   }
 
+  const existingDuplicate = await withUserDb(auth.user.id, (tx) =>
+    tx.resume.findFirst({
+      where: {
+        userId: auth.user.id,
+        fileName: file.name,
+        fileSizeBytes: buffer.length,
+      },
+      select: { id: true, title: true },
+    })
+  );
+
+  if (existingDuplicate) {
+    return NextResponse.json(
+      {
+        error: `Resume "${file.name}" (${Math.max(1, Math.round(buffer.length / 1024))} KB) is already uploaded as "${existingDuplicate.title}".`,
+        duplicateResumeId: existingDuplicate.id,
+      },
+      { status: 409 }
+    );
+  }
+
   const profile = await ensureUserProfile(auth.user);
   const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
   const storagePath = `${auth.user.id}/${Date.now()}-${safeFileName}`;
@@ -109,19 +131,29 @@ export async function POST(request: NextRequest) {
   let parseStatus = isScannedPdf ? "FAILED" : "PENDING";
   let parseError: string | null = warning ?? null;
 
+  const aiConsentRequested =
+    formData.get("aiConsent") === "true" || hasExternalAiConsent(request, undefined, auth.user);
+
   if (!isScannedPdf && extractedText.length >= 40) {
-    try {
-      parsedData = await parseResumeWithAi(auth.user.id, extractedText);
-      parseStatus = "PARSED";
-      parseError = null;
-    } catch (err) {
-      // Deterministic local extraction fallback so valid resumes are never marked FAILED
+    if (!aiConsentRequested) {
       parsedData = parseResumeLocally(extractedText);
       parseStatus = "PARSED_LOCAL";
       parseError =
-        err instanceof AiNotConfiguredError
-          ? `${err.message} Used deterministic local extraction—review and complete fields before verifying.`
-          : "AI parsing temporarily unavailable; used local extraction. Review extracted text and complete fields.";
+        "Parsed locally without sending your resume to an external AI provider (consent not granted).";
+    } else {
+      try {
+        parsedData = await parseResumeWithAi(auth.user.id, extractedText);
+        parseStatus = "PARSED";
+        parseError = null;
+      } catch (err) {
+        // Deterministic local extraction fallback so valid resumes are never marked FAILED
+        parsedData = parseResumeLocally(extractedText);
+        parseStatus = "PARSED_LOCAL";
+        parseError =
+          err instanceof AiNotConfiguredError
+            ? `${err.message} Used deterministic local extraction—review and complete fields before verifying.`
+            : "AI parsing temporarily unavailable; used local extraction. Review extracted text and complete fields.";
+      }
     }
   }
 

@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { Copy, FileText } from "lucide-react";
 
 interface CoverLetterItem {
@@ -27,6 +28,9 @@ export default function CoverLettersPage() {
   const [jobDescription, setJobDescription] = useState("");
   const [userInstructions, setUserInstructions] = useState("");
   const [loading, setLoading] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [providerUsed, setProviderUsed] = useState<string | null>(null);
+  const [consentRequired, setConsentRequired] = useState(false);
 
   const loadLetters = async () => {
     const res = await fetch("/api/ai/cover-letter");
@@ -40,9 +44,10 @@ export default function CoverLettersPage() {
     loadLetters();
   }, []);
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const generateLetter = async (localOnly = false) => {
     setLoading(true);
+    setFallbackNotice(null);
+    setConsentRequired(false);
     try {
       const res = await fetch("/api/ai/cover-letter", {
         method: "POST",
@@ -53,18 +58,33 @@ export default function CoverLettersPage() {
           tone,
           jobDescription,
           userInstructions,
+          localOnly,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 403 && data.code === "AI_CONSENT_REQUIRED") {
+          setConsentRequired(true);
+        }
         toast({ title: "Generation failed", description: data.error, variant: "error" });
         return;
       }
-      toast({ title: "Cover letter generated!", variant: "success" });
+      setProviderUsed(data.provider ?? null);
+      setFallbackNotice(data.isFallback ? data.notice ?? "Drafted from your saved profile." : null);
+      toast({
+        title: data.isFallback ? "Profile-grounded draft ready (fallback)" : "Cover letter generated!",
+        description: data.isFallback ? data.notice : undefined,
+        variant: data.isFallback ? "default" : "success",
+      });
       await loadLetters();
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await generateLetter(false);
   };
 
   return (
@@ -76,6 +96,45 @@ export default function CoverLettersPage() {
           experience.
         </p>
       </div>
+
+      {fallbackNotice && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          {fallbackNotice}
+        </div>
+      )}
+      {consentRequired && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+          <span>
+            Accept <strong>External AI Processing Consent</strong> to send PII-redacted career
+            details to Google Gemini, or draft locally without external AI.
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              onClick={async () => {
+                await fetch("/api/ai/consent", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ decision: "ACCEPT" }),
+                });
+                await generateLetter(false);
+              }}
+            >
+              Accept &amp; Retry with Gemini
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => generateLetter(true)}>
+              Draft Locally (No External AI)
+            </Button>
+          </div>
+        </div>
+      )}
+      {providerUsed && (
+        <div className="text-xs text-muted-foreground">
+          Source: <span className="font-medium uppercase">{providerUsed}</span>
+        </div>
+      )}
+
+      <AiConsentBanner />
 
       <Card>
         <CardHeader>

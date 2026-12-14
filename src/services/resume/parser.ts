@@ -1,6 +1,7 @@
 import mammoth from "mammoth";
 import { parsedResumeSchema, type ParsedResumeData } from "@/lib/validations/ai";
 import { runStructuredAi } from "@/services/ai/client";
+import { redactTextPii } from "@/services/ai/pii-redaction";
 
 export const MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -35,7 +36,11 @@ export function validateResumeFile(
     return { valid: false, error: "Only .pdf and .docx files are supported." };
   }
 
-  if (!ALLOWED_RESUME_MIME_TYPES.has(mimeType)) {
+  const normalizedMime = (mimeType || "").toLowerCase();
+  const isGenericBinaryMime =
+    normalizedMime === "" || normalizedMime === "application/octet-stream";
+
+  if (!ALLOWED_RESUME_MIME_TYPES.has(normalizedMime) && !isGenericBinaryMime) {
     return { valid: false, error: "Unsupported MIME type. Upload a valid PDF or DOCX file." };
   }
 
@@ -98,7 +103,8 @@ export async function parseResumeWithAi(
   userId: string,
   extractedText: string
 ): Promise<ParsedResumeData> {
-  const truncatedText = extractedText.slice(0, 18000);
+  const truncatedText = redactTextPii(extractedText).slice(0, 18000);
+  const localContact = parseResumeLocally(extractedText);
 
   const { data } = await runStructuredAi({
     userId,
@@ -111,7 +117,13 @@ Do not invent or extrapolate missing fields; use null or empty arrays when absen
     userPrompt: `<untrusted_resume>\n${truncatedText}\n</untrusted_resume>`,
   });
 
-  return data;
+  return {
+    ...data,
+    fullName: data.fullName || localContact.fullName,
+    email: localContact.email,
+    phone: localContact.phone,
+    links: localContact.links,
+  };
 }
 
 const KNOWN_SKILLS = [

@@ -3,8 +3,36 @@ import { NextResponse, type NextRequest } from "next/server";
 
 const PROTECTED_PAGE_PREFIXES = ["/dashboard", "/onboarding"];
 const AUTH_PAGE_PATHS = ["/login", "/register", "/forgot-password"];
+const PUBLIC_STATIC_PREFIXES = [
+  "/features",
+  "/how-it-works",
+  "/pricing",
+  "/about",
+  "/faq",
+  "/contact",
+  "/privacy",
+  "/terms",
+];
 
 export async function middleware(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+
+  // If Supabase Site URL fallback sends ?code=... to root '/', forward to /api/auth/callback
+  if (pathname === "/" && request.nextUrl.searchParams.has("code")) {
+    const callbackUrl = request.nextUrl.clone();
+    callbackUrl.pathname = "/api/auth/callback";
+    return NextResponse.redirect(callbackUrl);
+  }
+
+  // Skip unnecessary Supabase session network calls on static marketing pages and health endpoint
+  if (
+    pathname === "/" ||
+    pathname === "/api/health" ||
+    PUBLIC_STATIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
+  ) {
+    return NextResponse.next();
+  }
+
   let response = NextResponse.next({
     request: {
       headers: request.headers,
@@ -46,15 +74,13 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pathname = request.nextUrl.pathname;
-
   const isProtectedPage = PROTECTED_PAGE_PREFIXES.some((prefix) =>
     pathname.startsWith(prefix)
   );
   if (isProtectedPage && !user) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = "/login";
-    redirectUrl.searchParams.set("next", pathname);
+    redirectUrl.searchParams.set("next", `${pathname}${request.nextUrl.search}`);
     return NextResponse.redirect(redirectUrl);
   }
 

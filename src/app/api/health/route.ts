@@ -22,7 +22,8 @@ export async function GET() {
       database: dbHealthy ? "connected" : integrations.database ? "unreachable" : "unconfigured",
       auth: integrations.supabaseAuth ? "configured" : "unconfigured",
       storage: integrations.supabaseAdmin ? "configured" : "unconfigured",
-      ai: integrations.openai ? "configured" : "unconfigured",
+      ai: integrations.aiConfigured ? "configured" : "unconfigured",
+      aiProviders: integrations.aiProviders,
       rateLimit: integrations.upstashRateLimit ? "redis" : "memory_fallback",
     },
   });

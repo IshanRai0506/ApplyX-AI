@@ -27,9 +27,15 @@ export async function withUserDb<T>(
   fn: (tx: Prisma.TransactionClient) => Promise<T>
 ): Promise<T> {
   const validUserId = uuidSchema.parse(userId);
-  return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SET LOCAL ROLE authenticated`;
-    await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${validUserId}, true)`;
-    return fn(tx);
-  });
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`
+        SELECT
+          set_config('role', 'authenticated', true),
+          set_config('request.jwt.claim.sub', ${validUserId}, true)
+      `;
+      return fn(tx);
+    },
+    { maxWait: 10_000, timeout: 20_000 }
+  );
 }
