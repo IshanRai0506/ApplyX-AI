@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Menu, Moon, Sparkles, Sun, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 const NAV_LINKS = [
   { href: "/features", label: "Features" },
@@ -14,9 +15,30 @@ const NAV_LINKS = [
   { href: "/faq", label: "FAQ" },
 ];
 
-export function Navbar() {
+export function Navbar({ initialAuthenticated = false }: { initialAuthenticated?: boolean }) {
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(initialAuthenticated);
+
+  useEffect(() => {
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) return;
+
+    supabase.auth
+      .getSession()
+      .then(({ data }: { data: { session: unknown } }) => {
+        setIsAuthenticated(Boolean(data.session));
+      })
+      .catch(() => {});
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event: string, session: unknown) => {
+      setIsAuthenticated(Boolean(session));
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-border/80 bg-background/85 backdrop-blur-md">
@@ -49,12 +71,20 @@ export function Navbar() {
           >
             {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
-          <Button variant="ghost" asChild>
-            <Link href="/login">Log In</Link>
-          </Button>
-          <Button asChild>
-            <Link href="/register">Get Started Free</Link>
-          </Button>
+          {isAuthenticated ? (
+            <Button asChild>
+              <Link href="/dashboard">Dashboard</Link>
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" asChild>
+                <Link href="/login">Log In</Link>
+              </Button>
+              <Button asChild>
+                <Link href="/register">Get Started Free</Link>
+              </Button>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-2 md:hidden">
@@ -92,16 +122,26 @@ export function Navbar() {
               </Link>
             ))}
             <div className="mt-2 flex flex-col gap-2 border-t border-border pt-3">
-              <Button variant="outline" asChild>
-                <Link href="/login" onClick={() => setMobileOpen(false)}>
-                  Log In
-                </Link>
-              </Button>
-              <Button asChild>
-                <Link href="/register" onClick={() => setMobileOpen(false)}>
-                  Get Started Free
-                </Link>
-              </Button>
+              {isAuthenticated ? (
+                <Button asChild>
+                  <Link href="/dashboard" onClick={() => setMobileOpen(false)}>
+                    Dashboard
+                  </Link>
+                </Button>
+              ) : (
+                <>
+                  <Button variant="outline" asChild>
+                    <Link href="/login" onClick={() => setMobileOpen(false)}>
+                      Log In
+                    </Link>
+                  </Button>
+                  <Button asChild>
+                    <Link href="/register" onClick={() => setMobileOpen(false)}>
+                      Get Started Free
+                    </Link>
+                  </Button>
+                </>
+              )}
             </div>
           </nav>
         </div>

@@ -35,15 +35,33 @@ export interface DiscoveryRunSummary {
   sourceStatuses: Record<string, { status: string; count: number; error?: string }>;
 }
 
+function normalizeApplicationUrl(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref"].forEach((p) =>
+      parsed.searchParams.delete(p)
+    );
+    return `${parsed.origin}${parsed.pathname}`.toLowerCase();
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
 export function deduplicateJobs(jobs: NormalizedJob[]): NormalizedJob[] {
   const seen = new Set<string>();
   const result: NormalizedJob[] = [];
   for (const job of jobs) {
     const key = `${job.source}:${job.sourceId}`;
-    const titleCompanyKey = `${job.title.toLowerCase()}::${job.company.toLowerCase()}`;
-    if (seen.has(key) || seen.has(titleCompanyKey)) continue;
+    const titleCompanyLocKey = `${job.title.trim().toLowerCase()}::${job.company.trim().toLowerCase()}::${(job.location ?? "").trim().toLowerCase()}`;
+    const normUrl = normalizeApplicationUrl(job.applicationUrl);
+    const urlTitleKey = normUrl ? `${normUrl}::${job.title.trim().toLowerCase()}` : null;
+    if (seen.has(key) || seen.has(titleCompanyLocKey) || (urlTitleKey && seen.has(urlTitleKey))) {
+      continue;
+    }
     seen.add(key);
-    seen.add(titleCompanyKey);
+    seen.add(titleCompanyLocKey);
+    if (urlTitleKey) seen.add(urlTitleKey);
     result.push(job);
   }
   return result;

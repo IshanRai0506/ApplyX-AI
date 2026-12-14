@@ -24,11 +24,16 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(callbackUrl);
   }
 
-  // Skip unnecessary Supabase session network calls on static marketing pages and health endpoint
+  const hasSupabaseCookie = request.cookies
+    .getAll()
+    .some((cookie) => cookie.name.startsWith("sb-"));
+
+  // Skip unnecessary Supabase session network calls on static marketing pages when no auth cookie exists
   if (
-    pathname === "/" ||
     pathname === "/api/health" ||
-    PUBLIC_STATIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))
+    (!hasSupabaseCookie &&
+      (pathname === "/" ||
+        PUBLIC_STATIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))))
   ) {
     return NextResponse.next();
   }
@@ -86,9 +91,13 @@ export async function middleware(request: NextRequest) {
 
   const isAuthPage = AUTH_PAGE_PATHS.some((path) => pathname === path);
   if (isAuthPage && user) {
-    const redirectUrl = request.nextUrl.clone();
-    redirectUrl.pathname = "/dashboard";
-    return NextResponse.redirect(redirectUrl);
+    const rawNext = request.nextUrl.searchParams.get("next");
+    const safeNext =
+      rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
+        ? rawNext
+        : "/dashboard";
+    const targetUrl = new URL(safeNext, request.url);
+    return NextResponse.redirect(targetUrl);
   }
 
   return response;

@@ -185,3 +185,31 @@ export const interviewFeedbackOutputSchema = z.object({
   improvements: z.array(z.string()).default([]),
   feedbackSummary: z.string(),
 });
+
+export const jobMatchInsightSchema = z.object({
+  explanation: z.string().min(10),
+  skillGaps: z.array(z.string()).nullish().transform((v) => v ?? []),
+  learningAreas: z.array(z.string()).nullish().transform((v) => v ?? []),
+});
+
+export const careerInsightsOutputSchema = z.object({
+  targetRoles: z.array(z.string()).min(1),
+  strengths: z.array(z.string()).nullish().transform((v) => v ?? []),
+  skillGaps: z.array(z.string()).nullish().transform((v) => v ?? []),
+  actionPlan: z.array(z.string()).nullish().transform((v) => v ?? []),
+  jobRecommendations: z
+    .array(
+      z.object({
+        jobId: z.string(),
+        title: z.string().nullish().transform((v) => v ?? ""),
+        company: z.string().nullish().transform((v) => v ?? ""),
+        fitReason: z.string().min(5),
+        priority: z.preprocess(
+          (val) => (typeof val === "string" ? val.trim().toUpperCase() : "MEDIUM"),
+          z.enum(["HIGH", "MEDIUM", "LOW"]).catch("MEDIUM")
+        ),
+      })
+    )
+    .nullish()
+    .transform((v) => v ?? []),
+});

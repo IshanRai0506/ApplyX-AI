@@ -1,3 +1,4 @@
+import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
 import { isSafeHttpUrl } from "@/lib/utils";
 import { detectAtsPlatform } from "@/services/applications/readiness";
 import {
@@ -44,15 +45,14 @@ export const remotiveAdapter: JobSourceAdapter = {
           const cleanDesc = stripHtml(j.description || j.title);
           const skills = (j.tags ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 20);
           const loc = j.candidate_required_location || "Worldwide (Remote)";
+          const locInfo = classifyJobLocation(loc, true);
           const ats = detectAtsPlatform(j.url);
 
           return {
             title: j.title.trim(),
             company: j.company_name.trim(),
-            country: loc.toLowerCase().includes("worldwide") || loc.toLowerCase().includes("anywhere")
-              ? "Worldwide"
-              : loc.split(",")[0]?.trim() || null,
-            city: null,
+            country: locInfo.country,
+            city: locInfo.city,
             location: loc,
             workMode: "REMOTE",
             employmentType: inferEmploymentType(j.job_type, j.title),
@@ -65,7 +65,7 @@ export const remotiveAdapter: JobSourceAdapter = {
             preferredSkills: [],
             skills,
             description: cleanDesc.slice(0, 15000),
-            postedAt: j.publication_date ? new Date(j.publication_date) : new Date(),
+            postedAt: parseSafeDate(j.publication_date),
             expiresAt: null,
             applicationUrl: j.url,
             atsPlatform: ats.platform,

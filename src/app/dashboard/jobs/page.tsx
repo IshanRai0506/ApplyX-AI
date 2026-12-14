@@ -16,6 +16,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
+import {
+  INDIA_CITIES,
+  JOB_CATEGORIES,
+  SUPPORTED_COUNTRIES,
+} from "@/lib/jobs/location-and-category";
 import { formatDateShort, isSafeHttpUrl } from "@/lib/utils";
 import {
   Bookmark,
@@ -44,9 +49,18 @@ interface JobItem {
   postedAt?: string | null;
   lastVerifiedAt?: string | null;
   ageCategory?: "RECENT_7D" | "RECENT_14D" | "OLDER" | "UNKNOWN";
+  remoteScope?: "WORLDWIDE" | "INDIA_REMOTE" | "COUNTRY_RESTRICTED" | "ONSITE_OR_HYBRID";
+  category?: string;
   skills: string[];
   isSaved: boolean;
   matchScore: number | null;
+}
+
+function formatRemoteScopeLabel(scope?: JobItem["remoteScope"]): string | null {
+  if (scope === "WORLDWIDE") return "Remote Worldwide";
+  if (scope === "INDIA_REMOTE") return "Remote (India)";
+  if (scope === "COUNTRY_RESTRICTED") return "Remote (Country Restricted)";
+  return null;
 }
 
 function getExternalLinkLabel(url: string): string {
@@ -82,9 +96,14 @@ export default function JobsPage() {
   const [refreshing, setRefreshing] = useState(false);
 
   const [q, setQ] = useState("");
+  const [country, setCountry] = useState("");
+  const [city, setCity] = useState("");
+  const [category, setCategory] = useState("");
+  const [experienceBucket, setExperienceBucket] = useState("");
   const [workMode, setWorkMode] = useState("");
   const [employmentType, setEmploymentType] = useState("");
   const [freshness, setFreshness] = useState("all");
+  const [techOnly, setTechOnly] = useState(true);
   const [sort, setSort] = useState("best_match");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -102,9 +121,14 @@ export default function JobsPage() {
   const loadJobs = useCallback(async () => {
     const params = new URLSearchParams();
     if (q.trim()) params.set("q", q.trim());
+    if (country) params.set("country", country);
+    if (city) params.set("city", city);
+    if (category) params.set("category", category);
+    if (experienceBucket) params.set("experienceBucket", experienceBucket);
     if (workMode) params.set("workMode", workMode);
     if (employmentType) params.set("employmentType", employmentType);
     if (freshness && freshness !== "all") params.set("freshness", freshness);
+    if (techOnly) params.set("techOnly", "true");
     if (sort) params.set("sort", sort);
     params.set("page", String(page));
     params.set("limit", "24");
@@ -123,7 +147,7 @@ export default function JobsPage() {
       const sData = await statusRes.json();
       setDiscovery(sData);
     }
-  }, [q, workMode, employmentType, freshness, sort, page]);
+  }, [q, country, city, category, experienceBucket, workMode, employmentType, freshness, techOnly, sort, page]);
 
   useEffect(() => {
     loadJobs();
@@ -364,8 +388,8 @@ export default function JobsPage() {
       )}
 
       <Card>
-        <CardContent className="pt-5">
-          <div className="grid gap-3 sm:grid-cols-6">
+        <CardContent className="space-y-3 pt-5">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <Input
               placeholder="Search title, company, or 'Role at Company'..."
               value={q}
@@ -375,8 +399,64 @@ export default function JobsPage() {
               }}
             />
             <Select
+              value={country}
+              onChange={(e) => {
+                setPage(1);
+                setCountry(e.target.value);
+                if (e.target.value !== "India" && e.target.value !== "") setCity("");
+              }}
+              options={[
+                { value: "", label: "Market: All (India-First)" },
+                ...SUPPORTED_COUNTRIES.map((c) => ({ value: c, label: c })),
+              ]}
+            />
+            <Select
+              value={city}
+              onChange={(e) => {
+                setPage(1);
+                setCity(e.target.value);
+              }}
+              options={[
+                { value: "", label: "City: All Indian Hubs & Global" },
+                ...INDIA_CITIES.map((c) => ({ value: c, label: c })),
+              ]}
+            />
+            <Select
+              value={category}
+              onChange={(e) => {
+                setPage(1);
+                setCategory(e.target.value);
+              }}
+              options={[
+                { value: "", label: "All Categories" },
+                ...JOB_CATEGORIES.map((c) => ({ value: c.id, label: c.label })),
+              ]}
+            />
+            <Select
+              value={experienceBucket}
+              onChange={(e) => {
+                setPage(1);
+                setExperienceBucket(e.target.value);
+              }}
+              options={[
+                { value: "", label: "All Experience Levels" },
+                { value: "INTERNSHIP", label: "Internship" },
+                { value: "FRESHER", label: "Fresher / Graduate" },
+                { value: "0_1", label: "0–1 years" },
+                { value: "1_2", label: "1–2 years" },
+                { value: "2_3", label: "2–3 years" },
+                { value: "3_5", label: "3–5 years" },
+                { value: "5_PLUS", label: "5+ years" },
+              ]}
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+            <Select
               value={workMode}
-              onChange={(e) => setWorkMode(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setWorkMode(e.target.value);
+              }}
               options={[
                 { value: "", label: "All Work Modes" },
                 { value: "REMOTE", label: "Remote" },
@@ -386,10 +466,14 @@ export default function JobsPage() {
             />
             <Select
               value={employmentType}
-              onChange={(e) => setEmploymentType(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setEmploymentType(e.target.value);
+              }}
               options={[
                 { value: "", label: "All Employment Types" },
                 { value: "FULL_TIME", label: "Full-Time" },
+                { value: "PART_TIME", label: "Part-Time" },
                 { value: "INTERNSHIP", label: "Internship" },
                 { value: "GRADUATE", label: "Graduate" },
                 { value: "CONTRACT", label: "Contract" },
@@ -397,7 +481,10 @@ export default function JobsPage() {
             />
             <Select
               value={freshness}
-              onChange={(e) => setFreshness(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setFreshness(e.target.value);
+              }}
               options={[
                 { value: "all", label: "Posted: Any Time" },
                 { value: "24h", label: "Last 24 Hours" },
@@ -411,13 +498,24 @@ export default function JobsPage() {
               value={sort}
               onChange={(e) => setSort(e.target.value)}
               options={[
-                { value: "best_match", label: "Sort: Best Match" },
+                { value: "best_match", label: "Sort: Best Match & Recency" },
                 { value: "newest", label: "Sort: Latest Jobs" },
                 { value: "salary", label: "Sort: Salary" },
                 { value: "remote", label: "Sort: Remote First" },
                 { value: "closing_soon", label: "Sort: Closing Soon" },
               ]}
             />
+            <label className="flex items-center gap-2 rounded-md border border-border px-3 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={techOnly}
+                onChange={(e) => {
+                  setPage(1);
+                  setTechOnly(e.target.checked);
+                }}
+              />
+              <span>Tech-focused feed</span>
+            </label>
             <Button onClick={loadJobs}>
               <Search className="h-4 w-4" /> Filter Jobs
             </Button>
@@ -457,6 +555,11 @@ export default function JobsPage() {
                     </CardDescription>
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {formatRemoteScopeLabel(job.remoteScope) && (
+                      <Badge variant={job.remoteScope === "COUNTRY_RESTRICTED" ? "warning" : "outline"}>
+                        {formatRemoteScopeLabel(job.remoteScope)}
+                      </Badge>
+                    )}
                     {job.ageCategory === "RECENT_7D" && (
                       <Badge variant="success">Recent (≤7d)</Badge>
                     )}

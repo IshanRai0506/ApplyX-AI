@@ -9,7 +9,7 @@ import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
-import { Download, PenTool, Save } from "lucide-react";
+import { Download, Pencil, PenTool, Save, Trash2 } from "lucide-react";
 import type { TailoredResumeContent } from "@/lib/validations/ai";
 
 interface ResumeVersionItem {
@@ -24,7 +24,11 @@ interface ResumeVersionItem {
 export default function ResumeBuilderPage() {
   const { toast } = useToast();
   const [jobs, setJobs] = useState<Array<{ id: string; title: string; company: string }>>([]);
+  const [originalResumes, setOriginalResumes] = useState<Array<{ id: string; title: string; isMaster: boolean }>>([]);
+  const [baseResumeId, setBaseResumeId] = useState("");
   const [versions, setVersions] = useState<ResumeVersionItem[]>([]);
+  const [renamingVersion, setRenamingVersion] = useState(false);
+  const [versionTitleDraft, setVersionTitleDraft] = useState("");
   const [selectedJobId, setSelectedJobId] = useState("");
   const [templateId, setTemplateId] = useState("ats-minimal");
   const [customTitle, setCustomTitle] = useState("");
@@ -40,6 +44,16 @@ export default function ResumeBuilderPage() {
     fetch("/api/jobs?limit=50")
       .then((r) => r.json())
       .then((d) => setJobs(d.jobs ?? []))
+      .catch(() => {});
+
+    fetch("/api/resumes")
+      .then((r) => r.json())
+      .then((d) => {
+        const list = d.resumes ?? [];
+        setOriginalResumes(list);
+        const master = list.find((r: { isMaster: boolean }) => r.isMaster);
+        if (master) setBaseResumeId(master.id);
+      })
       .catch(() => {});
 
     fetch("/api/ai/tailor-resume")
@@ -99,6 +113,7 @@ export default function ResumeBuilderPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           jobId: selectedJobId || undefined,
+          baseResumeId: baseResumeId || undefined,
           jobTitle: customTitle || undefined,
           jobDescription: jobDesc || undefined,
           templateId,
@@ -154,6 +169,42 @@ export default function ResumeBuilderPage() {
     }
   };
 
+  const handleRenameVersion = async () => {
+    if (!version || !versionTitleDraft.trim()) return;
+    const res = await fetch("/api/ai/tailor-resume", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        versionId: version.id,
+        title: versionTitleDraft.trim(),
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setVersion(data.version);
+      setVersions((prev) => prev.map((v) => (v.id === data.version.id ? data.version : v)));
+      setRenamingVersion(false);
+      toast({ title: "Version renamed", variant: "success" });
+    }
+  };
+
+  const handleDeleteVersion = async () => {
+    if (!version) return;
+    if (!window.confirm(`Delete generated version "${version.title}"? Your original resumes remain untouched.`)) {
+      return;
+    }
+    const res = await fetch(`/api/ai/tailor-resume?versionId=${version.id}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      const remaining = versions.filter((v) => v.id !== version.id);
+      setVersions(remaining);
+      setVersion(remaining[0] ?? null);
+      setEditableSummary(remaining[0]?.contentJson?.summary ?? "");
+      toast({ title: "Resume version deleted", variant: "success" });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -175,7 +226,18 @@ export default function ResumeBuilderPage() {
         </CardHeader>
         <CardContent>
           <form onSubmit={handleGenerate} className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Select
+                value={baseResumeId}
+                onChange={(e) => setBaseResumeId(e.target.value)}
+                options={[
+                  { value: "", label: "Source: Verified Master Profile" },
+                  ...originalResumes.map((r) => ({
+                    value: r.id,
+                    label: `Resume: ${r.title}${r.isMaster ? " (Default)" : ""}`,
+                  })),
+                ]}
+              />
               <Select
                 value={selectedJobId}
                 onChange={(e) => setSelectedJobId(e.target.value)}
@@ -189,6 +251,7 @@ export default function ResumeBuilderPage() {
                 onChange={(e) => setTemplateId(e.target.value)}
                 options={[
                   { value: "ats-minimal", label: "Template: ATS Minimal" },
+                  { value: "professional", label: "Template: Professional" },
                   { value: "modern-professional", label: "Template: Modern Professional" },
                   { value: "software-engineer", label: "Template: Software Engineer" },
                   { value: "graduate-fresher", label: "Template: Graduate / Fresher" },
@@ -243,14 +306,48 @@ export default function ResumeBuilderPage() {
       {version && (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card className="lg:col-span-2">
-            <CardHeader className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle>Tailored Resume — {version.title}</CardTitle>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex-1">
+                {renamingVersion ? (
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={versionTitleDraft}
+                      onChange={(e) => setVersionTitleDraft(e.target.value)}
+                      className="h-8 text-sm"
+                    />
+                    <Button size="sm" onClick={handleRenameVersion}>
+                      Save
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setRenamingVersion(false)}>
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <CardTitle>Tailored Resume — {version.title}</CardTitle>
+                )}
                 <CardDescription>
                   Template: {version.templateId} • v{version.versionNumber}
                 </CardDescription>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setVersionTitleDraft(version.title);
+                    setRenamingVersion(true);
+                  }}
+                >
+                  <Pencil className="h-3.5 w-3.5" /> Rename
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-destructive"
+                  onClick={handleDeleteVersion}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                </Button>
                 <Button size="sm" variant="outline" asChild>
                   <a href={`/api/resumes/export?versionId=${version.id}&format=pdf`}>
                     <Download className="h-3.5 w-3.5" /> PDF

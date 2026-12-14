@@ -14,11 +14,15 @@ import {
   getUserAiConsentState,
   hasExternalAiConsent,
 } from "@/lib/ai-consent";
+import {
+  careerInsightsOutputSchema,
+  jobMatchInsightSchema,
+} from "@/lib/validations/ai";
 import type { NextRequest } from "next/server";
 
 const mockEnv = {
   GEMINI_API_KEY: "",
-  GEMINI_MODEL: "gemini-2.0-flash",
+  GEMINI_MODEL: "gemini-3.1-flash-lite-preview",
   GROQ_API_KEY: "",
   GROQ_MODEL: "llama-3.3-70b-versatile",
   OPENAI_API_KEY: "",
@@ -111,9 +115,7 @@ describe("Multi-provider AI abstraction", () => {
 
     const fetchMock = vi
       .fn()
-      // 1) Gemini returns 401 (no retry on 401)
       .mockResolvedValueOnce({ ok: false, status: 401 })
-      // 2) Groq succeeds
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -134,7 +136,6 @@ describe("Multi-provider AI abstraction", () => {
     expect(res1.provider).toBe("groq");
     expect(res1.data.greeting).toBe("hello groq");
 
-    // Now test Gemini malformed JSON -> fallback to Groq
     fetchMock.mockReset();
     fetchMock
       .mockResolvedValueOnce({
@@ -161,7 +162,6 @@ describe("Multi-provider AI abstraction", () => {
     expect(res2.provider).toBe("groq");
     expect(res2.data.greeting).toBe("groq after bad json");
 
-    // Now test Gemini timeout AbortError -> retry -> fallback to Groq
     const abortErr = new Error("The operation was aborted");
     abortErr.name = "AbortError";
     fetchMock.mockReset();
@@ -296,20 +296,17 @@ describe("PII redaction and explicit AI consent", () => {
     };
     const userB = { id: "user-b", user_metadata: {} };
 
-    // User A consented to current policy version -> no repeated prompt
     const stateA = getUserAiConsentState(reqWithoutCookie, userA);
     expect(stateA.granted).toBe(true);
     expect(stateA.needsPrompt).toBe(false);
     expect(stateA.policyVersion).toBe(AI_CONSENT_POLICY_VERSION);
     expect(hasExternalAiConsent(reqWithoutCookie, undefined, userA)).toBe(true);
 
-    // User B has not consented -> denied and prompted
     const stateB = getUserAiConsentState(reqWithoutCookie, userB);
     expect(stateB.granted).toBe(false);
     expect(stateB.needsPrompt).toBe(true);
     expect(hasExternalAiConsent(reqWithoutCookie, undefined, userB)).toBe(false);
 
-    // Cross-user cookie isolation: User A's cookie does NOT grant consent to User B
     const reqWithUserACookie = {
       cookies: {
         get: (name: string) =>
@@ -327,7 +324,6 @@ describe("PII redaction and explicit AI consent", () => {
     } as unknown as NextRequest;
     expect(hasExternalAiConsent(reqWithUserACookie, undefined, userB)).toBe(false);
 
-    // Revoking consent stops subsequent external AI requests
     const revokedUserA = {
       id: "user-a",
       user_metadata: {
@@ -342,6 +338,38 @@ describe("PII redaction and explicit AI consent", () => {
     expect(revokedState.granted).toBe(false);
     expect(revokedState.declined).toBe(true);
     expect(hasExternalAiConsent(reqWithoutCookie, undefined, revokedUserA)).toBe(false);
+  });
+
+  it("validates jobMatchInsightSchema and careerInsightsOutputSchema", () => {
+    const matchParsed = jobMatchInsightSchema.safeParse({
+      explanation: "Strong backend match with TypeScript and PostgreSQL.",
+      skillGaps: ["Kubernetes"],
+      learningAreas: null,
+    });
+    expect(matchParsed.success).toBe(true);
+    if (matchParsed.success) {
+      expect(matchParsed.data.learningAreas).toEqual([]);
+    }
+
+    const careerParsed = careerInsightsOutputSchema.safeParse({
+      targetRoles: ["Backend Engineer"],
+      strengths: ["TypeScript"],
+      skillGaps: ["Docker"],
+      actionPlan: ["Build containerized service"],
+      jobRecommendations: [
+        {
+          jobId: "job-1",
+          title: "Backend Engineer",
+          company: "Razorpay",
+          fitReason: "Strong TypeScript match",
+          priority: "high",
+        },
+      ],
+    });
+    expect(careerParsed.success).toBe(true);
+    if (careerParsed.success) {
+      expect(careerParsed.data.jobRecommendations[0]?.priority).toBe("HIGH");
+    }
   });
 });
 
