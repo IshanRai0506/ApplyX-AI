@@ -1,10 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { hasExternalAiConsent } from "@/lib/ai-consent";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { interviewQuestionsOutputSchema } from "@/lib/validations/ai";
-import { AiNotConfiguredError, runStructuredAi } from "@/services/ai/client";
+import { AiNotConfiguredError, AiServiceError, runStructuredAi } from "@/services/ai/client";
+import { buildDeterministicInterviewQuestions } from "@/services/ai/fallbacks";
+import { redactCandidateProfileForAi, redactTextPii } from "@/services/ai/pii-redaction";
 
 const createInterviewSchema = z.object({
   jobId: z.string().uuid().optional().nullable(),
@@ -15,6 +18,8 @@ const createInterviewSchema = z.object({
     .optional()
     .default("MIXED"),
   jobDescription: z.string().trim().max(15000).optional(),
+  aiConsent: z.boolean().optional(),
+  localOnly: z.boolean().optional(),
 });
 
 export async function GET() {
@@ -68,8 +73,68 @@ export async function POST(request: NextRequest) {
 
   const jdText = context.job?.description ?? parsed.data.jobDescription ?? "";
 
+  if (parsed.data.localOnly) {
+    const fallback = buildDeterministicInterviewQuestions({
+      roleTitle: parsed.data.roleTitle,
+      company: parsed.data.company,
+      interviewType: parsed.data.interviewType,
+      profile: context.profile,
+    });
+    const session = await withUserDb(auth.user.id, async (tx) => {
+      const created = await tx.interviewSession.create({
+        data: {
+          userId: auth.user.id,
+          jobId: parsed.data.jobId ?? null,
+          title: `${parsed.data.roleTitle}${parsed.data.company ? ` — ${parsed.data.company}` : ""}`,
+          company: parsed.data.company ?? null,
+          roleTitle: parsed.data.roleTitle,
+          interviewType: parsed.data.interviewType,
+          progressPct: 0,
+        },
+      });
+      for (const q of fallback.questions) {
+        await tx.interviewQuestion.create({
+          data: {
+            userId: auth.user.id,
+            sessionId: created.id,
+            category: q.category,
+            question: q.question,
+            framework: q.framework,
+            sampleAnswer: q.sampleAnswer,
+          },
+        });
+      }
+      return tx.interviewSession.findUnique({
+        where: { id: created.id },
+        include: { questions: true },
+      });
+    });
+    return NextResponse.json(
+      {
+        session,
+        provider: "deterministic",
+        isFallback: true,
+        notice: "Generated locally from a structured role template without external AI.",
+      },
+      { status: 201 }
+    );
+  }
+
+  if (!hasExternalAiConsent(request, parsed.data.aiConsent, auth.user)) {
+    return NextResponse.json(
+      {
+        error:
+          "Explicit user consent is required before sending your profile information to an external AI provider.",
+        code: "AI_CONSENT_REQUIRED",
+      },
+      { status: 403 }
+    );
+  }
+
+  const redactedCandidate = redactCandidateProfileForAi(context.profile ?? {});
+
   try {
-    const { data } = await runStructuredAi({
+    const { data, provider } = await runStructuredAi({
       userId: auth.user.id,
       service: "interview_generate",
       schema: interviewQuestionsOutputSchema,
@@ -77,11 +142,7 @@ export async function POST(request: NextRequest) {
       systemPrompt: `Generate 6 realistic ${parsed.data.interviewType} interview questions tailored to the role and candidate profile.
 For each question provide: category (TECHNICAL | HR | BEHAVIORAL | PROJECT | ROLE_SPECIFIC), question, framework (e.g. STAR or System Design steps), and sampleAnswer (clearly grounded in candidate facts, without inventing metrics).
 Return JSON: { questions: [...] }.`,
-      userPrompt: `ROLE: ${parsed.data.roleTitle}\nCOMPANY: ${parsed.data.company ?? "General"}\nCANDIDATE: ${JSON.stringify({
-        skills: context.profile?.skills.map((s) => s.name) ?? [],
-        projects: context.profile?.projects.map((p) => ({ name: p.name, technologies: p.technologies })) ?? [],
-        experiences: context.profile?.experiences.map((e) => ({ title: e.title, company: e.company })) ?? [],
-      })}\n<untrusted_job_description>\n${jdText.slice(0, 8000)}\n</untrusted_job_description>`,
+      userPrompt: `ROLE: ${parsed.data.roleTitle}\nCOMPANY: ${parsed.data.company ?? "General"}\nCANDIDATE: ${JSON.stringify(redactedCandidate)}\n<untrusted_job_description>\n${redactTextPii(jdText).slice(0, 8000)}\n</untrusted_job_description>`,
     });
 
     const session = await withUserDb(auth.user.id, async (tx) => {
@@ -116,10 +177,61 @@ Return JSON: { questions: [...] }.`,
       });
     });
 
-    return NextResponse.json({ session }, { status: 201 });
+    return NextResponse.json(
+      { session, provider, isFallback: false },
+      { status: 201 }
+    );
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) {
-      return NextResponse.json({ error: err.message, code: "AI_NOT_CONFIGURED" }, { status: 503 });
+    if (err instanceof AiNotConfiguredError || err instanceof AiServiceError) {
+      const fallback = buildDeterministicInterviewQuestions({
+        roleTitle: parsed.data.roleTitle,
+        company: parsed.data.company,
+        interviewType: parsed.data.interviewType,
+        profile: context.profile,
+      });
+
+      const session = await withUserDb(auth.user.id, async (tx) => {
+        const created = await tx.interviewSession.create({
+          data: {
+            userId: auth.user.id,
+            jobId: parsed.data.jobId ?? null,
+            title: `${parsed.data.roleTitle}${parsed.data.company ? ` — ${parsed.data.company}` : ""}`,
+            company: parsed.data.company ?? null,
+            roleTitle: parsed.data.roleTitle,
+            interviewType: parsed.data.interviewType,
+            progressPct: 0,
+          },
+        });
+
+        for (const q of fallback.questions) {
+          await tx.interviewQuestion.create({
+            data: {
+              userId: auth.user.id,
+              sessionId: created.id,
+              category: q.category,
+              question: q.question,
+              framework: q.framework,
+              sampleAnswer: q.sampleAnswer,
+            },
+          });
+        }
+
+        return tx.interviewSession.findUnique({
+          where: { id: created.id },
+          include: { questions: true },
+        });
+      });
+
+      return NextResponse.json(
+        {
+          session,
+          provider: "deterministic",
+          isFallback: true,
+          notice:
+            "Generated from a structured role template because no live AI provider was available.",
+        },
+        { status: 201 }
+      );
     }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to create interview session." },

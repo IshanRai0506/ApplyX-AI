@@ -35,6 +35,54 @@ export interface FieldMappingResult {
   skippedSensitive: FormFieldDescriptor[];
 }
 
+export const PORTAL_ADAPTERS: Record<
+  Exclude<SupportedExtensionPortal, "UNSUPPORTED">,
+  Record<string, string[]>
+> = {
+  GREENHOUSE: {
+    firstName: ["job_application_first_name", "first_name"],
+    lastName: ["job_application_last_name", "last_name"],
+    email: ["job_application_email", "email"],
+    phone: ["job_application_phone", "phone"],
+    location: ["job_application_location", "location"],
+    linkedinUrl: ["linkedin"],
+    githubUrl: ["github"],
+    portfolioUrl: ["website", "portfolio"],
+    coverLetter: ["cover_letter_text", "cover_letter"],
+  },
+  LEVER: {
+    fullName: ["name"],
+    email: ["email"],
+    phone: ["phone"],
+    location: ["location"],
+    linkedinUrl: ["urls[linkedin]", "linkedin"],
+    githubUrl: ["urls[github]", "github"],
+    portfolioUrl: ["urls[portfolio]", "urls[other]", "portfolio"],
+    coverLetter: ["comments", "cover_letter"],
+  },
+  ASHBY: {
+    fullName: ["_systemfield_name", "name"],
+    email: ["_systemfield_email", "email"],
+    phone: ["_systemfield_phone", "phone"],
+    location: ["_systemfield_location", "location"],
+    linkedinUrl: ["linkedin"],
+    githubUrl: ["github"],
+    portfolioUrl: ["website", "portfolio"],
+    coverLetter: ["cover_letter"],
+  },
+  WORKABLE: {
+    firstName: ["firstname", "first_name"],
+    lastName: ["lastname", "last_name"],
+    email: ["email"],
+    phone: ["phone"],
+    location: ["address", "location"],
+    linkedinUrl: ["linkedin"],
+    githubUrl: ["github"],
+    portfolioUrl: ["website", "portfolio"],
+    coverLetter: ["cover_letter", "summary"],
+  },
+};
+
 export function detectExtensionPortal(url: string): SupportedExtensionPortal {
   const lower = url.toLowerCase();
   if (lower.includes("boards.greenhouse.io")) return "GREENHOUSE";
@@ -93,7 +141,33 @@ export function mapPackToFormFields(
     let matchedValue: string | undefined;
     let matchedBy = "";
 
-    if (/\bfirst.?name\b/.test(descriptor)) {
+    if (portal !== "UNSUPPORTED") {
+      const adapter = PORTAL_ADAPTERS[portal];
+      const fieldTokens = `${field.name ?? ""} ${field.id ?? ""}`.toLowerCase();
+      const candidateMap: Record<string, string | undefined> = {
+        firstName,
+        lastName,
+        fullName: pack.candidate.fullName,
+        email: pack.candidate.email,
+        phone: pack.candidate.phone,
+        location: pack.candidate.location,
+        linkedinUrl: pack.candidate.linkedinUrl,
+        githubUrl: pack.candidate.githubUrl,
+        portfolioUrl: pack.candidate.portfolioUrl,
+        coverLetter: pack.coverLetter,
+      };
+      for (const [key, hints] of Object.entries(adapter)) {
+        if (hints.some((hint) => fieldTokens.includes(hint))) {
+          matchedValue = candidateMap[key];
+          matchedBy = key;
+          break;
+        }
+      }
+    }
+
+    if (matchedValue !== undefined) {
+      // Matched via portal-specific adapter
+    } else if (/\bfirst.?name\b/.test(descriptor)) {
       matchedValue = firstName;
       matchedBy = "firstName";
     } else if (/\blast.?name\b/.test(descriptor)) {

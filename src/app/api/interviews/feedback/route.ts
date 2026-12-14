@@ -3,7 +3,9 @@ import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { interviewFeedbackOutputSchema } from "@/lib/validations/ai";
-import { AiNotConfiguredError, runStructuredAi } from "@/services/ai/client";
+import { AiNotConfiguredError, AiServiceError, runStructuredAi } from "@/services/ai/client";
+import { buildDeterministicInterviewFeedback } from "@/services/ai/fallbacks";
+import { redactTextPii } from "@/services/ai/pii-redaction";
 
 const feedbackReqSchema = z.object({
   questionId: z.string().uuid(),
@@ -31,7 +33,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const { data: feedback } = await runStructuredAi({
+    const { data: feedback, provider } = await runStructuredAi({
       userId: auth.user.id,
       service: "interview_feedback",
       schema: interviewFeedbackOutputSchema,
@@ -40,7 +42,7 @@ export async function POST(request: NextRequest) {
 Return JSON: { score (1-10), strengths (string[]), improvements (string[]), feedbackSummary (string) }.`,
       userPrompt: `QUESTION (${questionRecord.category}): ${questionRecord.question}\nFRAMEWORK: ${
         questionRecord.framework ?? "Clear structured response"
-      }\n<untrusted_user_input>\n${parsed.data.userAnswer}\n</untrusted_user_input>`,
+      }\n<untrusted_user_input>\n${redactTextPii(parsed.data.userAnswer)}\n</untrusted_user_input>`,
     });
 
     const formattedFeedback = `${feedback.feedbackSummary}\n\nStrengths: ${feedback.strengths.join(
@@ -72,10 +74,52 @@ Return JSON: { score (1-10), strengths (string[]), improvements (string[]), feed
       return { question: q, progressPct };
     });
 
-    return NextResponse.json({ ...updated, feedback });
+    return NextResponse.json({ ...updated, feedback, provider, isFallback: false });
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) {
-      return NextResponse.json({ error: err.message, code: "AI_NOT_CONFIGURED" }, { status: 503 });
+    if (err instanceof AiNotConfiguredError || err instanceof AiServiceError) {
+      const feedback = buildDeterministicInterviewFeedback({
+        question: questionRecord.question,
+        framework: questionRecord.framework,
+        userAnswer: parsed.data.userAnswer,
+      });
+
+      const formattedFeedback = `${feedback.feedbackSummary}\n\nStrengths: ${feedback.strengths.join(
+        "; "
+      )}\nImprovements: ${feedback.improvements.join("; ")}`;
+
+      const updated = await withUserDb(auth.user.id, async (tx) => {
+        const q = await tx.interviewQuestion.update({
+          where: { id: questionRecord.id },
+          data: {
+            userAnswer: parsed.data.userAnswer,
+            aiFeedback: formattedFeedback,
+            score: feedback.score,
+            isPracticed: true,
+          },
+        });
+
+        const allQuestions = await tx.interviewQuestion.findMany({
+          where: { sessionId: questionRecord.sessionId, userId: auth.user.id },
+        });
+        const practiced = allQuestions.filter((item) => item.isPracticed).length;
+        const progressPct = Math.round((practiced / Math.max(1, allQuestions.length)) * 100);
+
+        await tx.interviewSession.update({
+          where: { id: questionRecord.sessionId },
+          data: { progressPct },
+        });
+
+        return { question: q, progressPct };
+      });
+
+      return NextResponse.json({
+        ...updated,
+        feedback,
+        provider: "deterministic",
+        isFallback: true,
+        notice:
+          "Evaluated with a structured rubric because no live AI provider was available.",
+      });
     }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to evaluate answer." },

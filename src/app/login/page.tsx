@@ -1,29 +1,72 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getAuthCallbackUrl } from "@/lib/url";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
+import { sanitizeRedirectPath } from "@/lib/utils";
 import { AlertCircle, Sparkles } from "lucide-react";
 
-export default function LoginPage() {
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  missing_auth_code: "Verification link was missing an authorization code. Please sign in or request a new link.",
+  supabase_unconfigured: "Authentication service is not configured on this server.",
+  auth_callback_failed: "Email verification or OAuth sign-in expired or failed. Please try again.",
+};
+
+const AUTH_TIMEOUT_MS = 15_000;
+
+function mapLoginError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("invalid login credentials")) {
+    return "Invalid email or password. Please check your credentials and try again.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Please verify your email address using the link sent to your inbox before signing in.";
+  }
+  if (lower.includes("rate limit") || lower.includes("too many requests") || lower.includes("429")) {
+    return "Too many sign-in attempts. Please wait a moment before trying again.";
+  }
+  if (lower.includes("timed out")) {
+    return "Sign-in request timed out. Check your connection and try again.";
+  }
+  if (lower.includes("fetch") || lower.includes("network")) {
+    return "Network error while contacting authentication service. Please retry.";
+  }
+  return message;
+}
+
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { toast } = useToast();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
-  const supabase = createSupabaseBrowserClient();
+  useEffect(() => {
+    const errParam = searchParams.get("error");
+    if (errParam) {
+      setErrorMsg(AUTH_ERROR_MESSAGES[errParam] ?? "Authentication failed. Please try again.");
+    }
+  }, [searchParams]);
+
+  const supabase = useMemo(() => createSupabaseBrowserClient(), []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlightRef.current || loading || oauthLoading || redirecting) return;
     setErrorMsg(null);
+
     if (!supabase) {
       setErrorMsg(
         "Supabase Auth is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in .env."
@@ -31,33 +74,61 @@ export default function LoginPage() {
       return;
     }
 
+    inFlightRef.current = true;
     setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    setLoading(false);
+    try {
+      const result = await Promise.race([
+        supabase.auth.signInWithPassword({ email: email.trim(), password }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("Authentication request timed out")), AUTH_TIMEOUT_MS)
+        ),
+      ]);
 
-    if (error) {
-      setErrorMsg(error.message);
-      return;
+      if (result.error) {
+        setErrorMsg(mapLoginError(result.error.message));
+        return;
+      }
+
+      setRedirecting(true);
+      toast({ title: "Welcome back!", variant: "success" });
+      const nextDest = sanitizeRedirectPath(searchParams.get("next"), "/dashboard");
+      router.replace(nextDest);
+    } catch (err) {
+      setErrorMsg(
+        mapLoginError(err instanceof Error ? err.message : "Unable to sign in right now.")
+      );
+    } finally {
+      inFlightRef.current = false;
+      setLoading(false);
     }
-
-    toast({ title: "Welcome back!", variant: "success" });
-    router.push("/dashboard");
-    router.refresh();
   };
 
   const handleGoogleLogin = async () => {
+    if (inFlightRef.current || loading || oauthLoading || redirecting) return;
     if (!supabase) {
       setErrorMsg("Supabase Auth is not configured.");
       return;
     }
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo: `${window.location.origin}/api/auth/callback?next=/dashboard`,
-      },
-    });
-    if (error) {
-      setErrorMsg(error.message);
+    inFlightRef.current = true;
+    setOauthLoading(true);
+    setErrorMsg(null);
+    try {
+      const nextDest = sanitizeRedirectPath(searchParams.get("next"), "/dashboard");
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: getAuthCallbackUrl(nextDest),
+        },
+      });
+      if (error) {
+        setErrorMsg(mapLoginError(error.message));
+        setOauthLoading(false);
+        inFlightRef.current = false;
+      }
+    } catch (err) {
+      setErrorMsg(mapLoginError(err instanceof Error ? err.message : "Google sign-in failed."));
+      setOauthLoading(false);
+      inFlightRef.current = false;
     }
   };
 
@@ -127,8 +198,13 @@ export default function LoginPage() {
               />
             </div>
 
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Signing in..." : "Sign In"}
+            <Button
+              type="submit"
+              className="w-full"
+              disabled={loading || oauthLoading || redirecting}
+              aria-busy={loading || redirecting}
+            >
+              {redirecting ? "Redirecting..." : loading ? "Signing in..." : "Sign In"}
             </Button>
           </form>
 
@@ -141,8 +217,14 @@ export default function LoginPage() {
             </div>
           </div>
 
-          <Button type="button" variant="outline" className="w-full" onClick={handleGoogleLogin}>
-            Continue with Google
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full"
+            disabled={loading || oauthLoading || redirecting}
+            onClick={handleGoogleLogin}
+          >
+            {oauthLoading ? "Connecting to Google..." : "Continue with Google"}
           </Button>
 
           <p className="text-center text-xs text-muted-foreground">
@@ -154,5 +236,13 @@ export default function LoginPage() {
         </CardContent>
       </Card>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading...</div>}>
+      <LoginForm />
+    </Suspense>
   );
 }

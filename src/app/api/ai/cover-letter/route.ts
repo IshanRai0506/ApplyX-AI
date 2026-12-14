@@ -1,10 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { hasExternalAiConsent } from "@/lib/ai-consent";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { coverLetterOutputSchema } from "@/lib/validations/ai";
-import { AiNotConfiguredError, runStructuredAi } from "@/services/ai/client";
+import { AiNotConfiguredError, AiServiceError, runStructuredAi } from "@/services/ai/client";
+import { buildDeterministicCoverLetter } from "@/services/ai/fallbacks";
+import { redactCandidateProfileForAi, redactTextPii } from "@/services/ai/pii-redaction";
 
 const coverLetterReqSchema = z.object({
   jobId: z.string().uuid().optional(),
@@ -13,6 +16,8 @@ const coverLetterReqSchema = z.object({
   jobDescription: z.string().trim().max(20000).optional(),
   userInstructions: z.string().trim().max(1000).optional(),
   tone: z.enum(["PROFESSIONAL", "ENTHUSIASTIC", "CONCISE", "TECHNICAL"]).optional().default("PROFESSIONAL"),
+  aiConsent: z.boolean().optional(),
+  localOnly: z.boolean().optional(),
 });
 
 export async function GET() {
@@ -58,8 +63,54 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Candidate profile not found." }, { status: 400 });
   }
 
+  if (parsed.data.localOnly) {
+    const fallback = buildDeterministicCoverLetter({
+      profile,
+      company: parsed.data.company,
+      roleTitle: parsed.data.roleTitle,
+      userInstructions: parsed.data.userInstructions,
+      tone: parsed.data.tone,
+    });
+    const saved = await withUserDb(auth.user.id, (tx) =>
+      tx.coverLetter.create({
+        data: {
+          userId: auth.user.id,
+          jobId: parsed.data.jobId ?? null,
+          title: `${parsed.data.roleTitle} — ${parsed.data.company}`,
+          company: parsed.data.company,
+          roleTitle: parsed.data.roleTitle,
+          content: fallback.content,
+          userInstructions: parsed.data.userInstructions ?? null,
+          tone: parsed.data.tone,
+        },
+      })
+    );
+    return NextResponse.json(
+      {
+        coverLetter: saved,
+        provider: "deterministic",
+        isFallback: true,
+        notice: "Drafted locally from your saved profile without sending data to external AI providers.",
+      },
+      { status: 201 }
+    );
+  }
+
+  if (!hasExternalAiConsent(request, parsed.data.aiConsent, auth.user)) {
+    return NextResponse.json(
+      {
+        error:
+          "Explicit user consent is required before sending your profile information to an external AI provider.",
+        code: "AI_CONSENT_REQUIRED",
+      },
+      { status: 403 }
+    );
+  }
+
+  const redactedProfile = redactCandidateProfileForAi(profile);
+
   try {
-    const { data } = await runStructuredAi({
+    const { data, provider } = await runStructuredAi({
       userId: auth.user.id,
       service: "cover_letter",
       schema: coverLetterOutputSchema,
@@ -69,16 +120,9 @@ RULES:
 1. Ground every skill, project, degree, and experience strictly in CANDIDATE_PROFILE.
 2. Never fabricate company research, personal referrals, or unverified metrics.
 Return JSON with keys: subject (optional string), content (full cover letter text).`,
-      userPrompt: `CANDIDATE: ${JSON.stringify({
-        fullName: profile.fullName,
-        summary: profile.summary,
-        skills: profile.skills.map((s) => s.name),
-        experiences: profile.experiences.map((e) => ({ title: e.title, company: e.company, highlights: e.highlights })),
-        projects: profile.projects.map((p) => ({ name: p.name, technologies: p.technologies, highlights: p.highlights })),
-        educations: profile.educations.map((ed) => ({ degree: ed.degree, institution: ed.institution })),
-      })}\nCOMPANY: ${parsed.data.company}\nROLE: ${parsed.data.roleTitle}\nUSER_INSTRUCTIONS: ${
-        parsed.data.userInstructions ?? "None"
-      }\n<untrusted_job_description>\n${(parsed.data.jobDescription ?? "").slice(0, 10000)}\n</untrusted_job_description>`,
+      userPrompt: `CANDIDATE: ${JSON.stringify(redactedProfile)}\nCOMPANY: ${parsed.data.company}\nROLE: ${parsed.data.roleTitle}\nUSER_INSTRUCTIONS: ${
+        redactTextPii(parsed.data.userInstructions) || "None"
+      }\n<untrusted_job_description>\n${redactTextPii(parsed.data.jobDescription).slice(0, 10000)}\n</untrusted_job_description>`,
     });
 
     const saved = await withUserDb(auth.user.id, (tx) =>
@@ -96,10 +140,45 @@ Return JSON with keys: subject (optional string), content (full cover letter tex
       })
     );
 
-    return NextResponse.json({ coverLetter: saved }, { status: 201 });
+    return NextResponse.json(
+      { coverLetter: saved, provider, isFallback: false },
+      { status: 201 }
+    );
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) {
-      return NextResponse.json({ error: err.message, code: "AI_NOT_CONFIGURED" }, { status: 503 });
+    if (err instanceof AiNotConfiguredError || err instanceof AiServiceError) {
+      const fallback = buildDeterministicCoverLetter({
+        profile,
+        company: parsed.data.company,
+        roleTitle: parsed.data.roleTitle,
+        userInstructions: parsed.data.userInstructions,
+        tone: parsed.data.tone,
+      });
+
+      const saved = await withUserDb(auth.user.id, (tx) =>
+        tx.coverLetter.create({
+          data: {
+            userId: auth.user.id,
+            jobId: parsed.data.jobId ?? null,
+            title: `${parsed.data.roleTitle} — ${parsed.data.company}`,
+            company: parsed.data.company,
+            roleTitle: parsed.data.roleTitle,
+            content: fallback.content,
+            userInstructions: parsed.data.userInstructions ?? null,
+            tone: parsed.data.tone,
+          },
+        })
+      );
+
+      return NextResponse.json(
+        {
+          coverLetter: saved,
+          provider: "deterministic",
+          isFallback: true,
+          notice:
+            "Drafted using your saved profile because no live AI provider was available. Please review and customize before sending.",
+        },
+        { status: 201 }
+      );
     }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to generate cover letter." },

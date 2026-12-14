@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { hasExternalAiConsent } from "@/lib/ai-consent";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -12,6 +13,7 @@ import {
   type TailoredResumeContent,
 } from "@/lib/validations/ai";
 import { AiNotConfiguredError, runStructuredAi } from "@/services/ai/client";
+import { redactCandidateProfileForAi, redactTextPii } from "@/services/ai/pii-redaction";
 
 const DEFAULT_QUESTIONS = [
   "Why are you interested in this role and company?",
@@ -160,28 +162,49 @@ export async function POST(request: NextRequest) {
 
   let finalResumeContent = baselineResume;
   let aiNotice: string | null = null;
+  const aiConsentGranted = hasExternalAiConsent(request, undefined, auth.user);
+  const redactedCandidate = {
+    ...redactCandidateProfileForAi(profile),
+    fullName: "[CANDIDATE]",
+    email: "[REDACTED_EMAIL]",
+    phone: "[REDACTED_PHONE]",
+    location: profile.location ?? null,
+    links: [],
+  };
 
-  // 3. Tailor resume with AI if configured
-  try {
-    const { data: tailored } = await runStructuredAi({
-      userId: auth.user.id,
-      service: "one_click_tailor_resume",
-      schema: tailoredResumeContentSchema,
-      temperature: 0.2,
-      systemPrompt: `Tailor the candidate's verified profile to the job description without inventing any facts, employers, dates, or metrics. Return JSON matching TailoredResumeContent.`,
-      userPrompt: `CANDIDATE: ${JSON.stringify(baselineResume)}\nJOB: ${job.title} at ${job.company}\n<untrusted_job_description>\n${job.description.slice(0, 10000)}\n</untrusted_job_description>`,
-    });
-    finalResumeContent = tailored;
-  } catch (err) {
-    if (err instanceof AiNotConfiguredError) {
+  if (!aiConsentGranted) {
+    aiNotice =
+      "External AI consent not granted. Prepared application pack locally using your verified profile.";
+  } else {
+    // 3. Tailor resume with AI if configured
+    try {
+      const { data: tailored } = await runStructuredAi({
+        userId: auth.user.id,
+        service: "one_click_tailor_resume",
+        schema: tailoredResumeContentSchema,
+        temperature: 0.2,
+        systemPrompt: `Tailor the candidate's verified profile to the job description without inventing any facts, employers, dates, or metrics. Return JSON matching TailoredResumeContent.`,
+        userPrompt: `CANDIDATE: ${JSON.stringify(redactedCandidate)}\nJOB: ${job.title} at ${job.company}\n<untrusted_job_description>\n${redactTextPii(job.description).slice(0, 10000)}\n</untrusted_job_description>`,
+      });
+      finalResumeContent = {
+        ...tailored,
+        fullName: baselineResume.fullName,
+        email: baselineResume.email,
+        phone: baselineResume.phone,
+        location: baselineResume.location,
+        links: baselineResume.links,
+      };
+    } catch (err) {
       aiNotice =
-        "OpenAI API key is not configured. Prepared application pack using your verified profile directly.";
+        err instanceof AiNotConfiguredError
+          ? `${err.message} Prepared application pack using your verified profile directly.`
+          : "AI tailoring unavailable; prepared application pack using your verified profile directly.";
     }
   }
 
   // 4. Generate cover letter if requested and AI configured
   let coverLetterText: string | null = null;
-  if (includeCoverLetter && !aiNotice) {
+  if (includeCoverLetter && !aiNotice && aiConsentGranted) {
     try {
       const { data: cl } = await runStructuredAi({
         userId: auth.user.id,
@@ -189,7 +212,7 @@ export async function POST(request: NextRequest) {
         schema: coverLetterOutputSchema,
         temperature: 0.3,
         systemPrompt: `Write a factual, tailored cover letter strictly grounded in CANDIDATE. Never fabricate facts. Return JSON { subject?, content }.`,
-        userPrompt: `CANDIDATE: ${JSON.stringify(baselineResume)}\nCOMPANY: ${job.company}\nROLE: ${job.title}\n<untrusted_job_description>\n${job.description.slice(0, 8000)}\n</untrusted_job_description>`,
+        userPrompt: `CANDIDATE: ${JSON.stringify(redactedCandidate)}\nCOMPANY: ${job.company}\nROLE: ${job.title}\n<untrusted_job_description>\n${redactTextPii(job.description).slice(0, 8000)}\n</untrusted_job_description>`,
       });
       coverLetterText = cl.content;
     } catch {
@@ -199,7 +222,7 @@ export async function POST(request: NextRequest) {
 
   // 5. Prepare application answers
   const preparedAnswers: Array<{ question: string; answer: string }> = [];
-  if (!aiNotice) {
+  if (!aiNotice && aiConsentGranted) {
     for (const q of questionsToPrep) {
       try {
         const { data: ans } = await runStructuredAi({
@@ -208,7 +231,7 @@ export async function POST(request: NextRequest) {
           schema: applicationAnswerOutputSchema,
           temperature: 0.25,
           systemPrompt: `Answer the application question truthfully using only CANDIDATE facts. Return JSON { answer, groundedFactsUsed }.`,
-          userPrompt: `QUESTION: ${q}\nJOB: ${job.title} at ${job.company}\nCANDIDATE: ${JSON.stringify(baselineResume)}`,
+          userPrompt: `QUESTION: ${redactTextPii(q)}\nJOB: ${job.title} at ${job.company}\nCANDIDATE: ${JSON.stringify(redactedCandidate)}`,
         });
         preparedAnswers.push({ question: q, answer: ans.answer });
       } catch {

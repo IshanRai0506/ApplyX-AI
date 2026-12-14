@@ -4,10 +4,12 @@ import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { formatDateShort } from "@/lib/utils";
-import { CheckCircle2, Download, FileUp, Trash2 } from "lucide-react";
+import { CheckCircle2, Download, FileUp, Star, Trash2 } from "lucide-react";
 
 interface ResumeItem {
   id: string;
@@ -28,6 +30,28 @@ export default function ResumesPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [reviewingResume, setReviewingResume] = useState<ResumeItem | null>(null);
+  const [editFullName, setEditFullName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editLocation, setEditLocation] = useState("");
+  const [editSummary, setEditSummary] = useState("");
+  const [editSkills, setEditSkills] = useState("");
+
+  const openReview = (resume: ResumeItem) => {
+    setReviewingResume(resume);
+    const parsed = resume.parsedData ?? {};
+    setEditFullName(typeof parsed.fullName === "string" ? parsed.fullName : "");
+    setEditEmail(typeof parsed.email === "string" ? parsed.email : "");
+    setEditPhone(typeof parsed.phone === "string" ? parsed.phone : "");
+    setEditLocation(typeof parsed.location === "string" ? parsed.location : "");
+    setEditSummary(typeof parsed.summary === "string" ? parsed.summary : "");
+    const rawSkills = Array.isArray(parsed.skills)
+      ? parsed.skills
+          .map((s) => (typeof s === "string" ? s : (s as { name?: string })?.name ?? ""))
+          .filter(Boolean)
+      : [];
+    setEditSkills(rawSkills.join(", "));
+  };
 
   const loadResumes = async () => {
     const res = await fetch("/api/resumes");
@@ -70,7 +94,7 @@ export default function ResumesPage() {
       setTitle("");
       await loadResumes();
       if (data.resume?.parsedData) {
-        setReviewingResume(data.resume);
+        openReview(data.resume);
       }
     } finally {
       setUploading(false);
@@ -79,10 +103,22 @@ export default function ResumesPage() {
 
   const handleApproveParsed = async (resume: ResumeItem) => {
     if (!resume.parsedData) return;
+    const mergedPayload = {
+      ...resume.parsedData,
+      fullName: editFullName.trim() || undefined,
+      email: editEmail.trim() || undefined,
+      phone: editPhone.trim() || undefined,
+      location: editLocation.trim() || undefined,
+      summary: editSummary.trim() || undefined,
+      skills: editSkills
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
     const res = await fetch(`/api/resumes/${resume.id}/apply-parsed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(resume.parsedData),
+      body: JSON.stringify(mergedPayload),
     });
     if (res.ok) {
       toast({ title: "Verified info saved to Master Profile!", variant: "success" });
@@ -115,6 +151,20 @@ export default function ResumesPage() {
     }
   };
 
+  const handleSetDefault = async (id: string) => {
+    const res = await fetch(`/api/resumes/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isMaster: true }),
+    });
+    if (res.ok) {
+      toast({ title: "Default resume updated", variant: "success" });
+      await loadResumes();
+    } else {
+      toast({ title: "Could not update default resume", variant: "error" });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -124,6 +174,8 @@ export default function ResumesPage() {
           before saving to your profile.
         </p>
       </div>
+
+      <AiConsentBanner />
 
       <Card>
         <CardHeader>
@@ -161,9 +213,47 @@ export default function ResumesPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <pre className="max-h-72 overflow-auto rounded-lg bg-muted p-4 text-xs">
-              {JSON.stringify(reviewingResume.parsedData, null, 2)}
-            </pre>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                placeholder="Full Name"
+                value={editFullName}
+                onChange={(e) => setEditFullName(e.target.value)}
+              />
+              <Input
+                placeholder="Email"
+                value={editEmail}
+                onChange={(e) => setEditEmail(e.target.value)}
+              />
+              <Input
+                placeholder="Phone"
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+              />
+              <Input
+                placeholder="Location"
+                value={editLocation}
+                onChange={(e) => setEditLocation(e.target.value)}
+              />
+            </div>
+            <Textarea
+              rows={3}
+              placeholder="Professional summary"
+              value={editSummary}
+              onChange={(e) => setEditSummary(e.target.value)}
+            />
+            <Input
+              placeholder="Skills (comma-separated)"
+              value={editSkills}
+              onChange={(e) => setEditSkills(e.target.value)}
+            />
+            <details className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
+              <summary className="cursor-pointer font-medium text-muted-foreground">
+                View raw extracted JSON
+              </summary>
+              <pre className="mt-2 max-h-56 overflow-auto">
+                {JSON.stringify(reviewingResume.parsedData, null, 2)}
+              </pre>
+            </details>
             <div className="flex gap-2">
               <Button onClick={() => handleApproveParsed(reviewingResume)}>
                 <CheckCircle2 className="h-4 w-4" /> Approve &amp; Save to Profile
@@ -194,7 +284,10 @@ export default function ResumesPage() {
                       {r.fileName} • Uploaded {formatDateShort(r.createdAt)}
                     </CardDescription>
                   </div>
-                  <Badge variant={r.isVerified ? "success" : "warning"}>{r.parseStatus}</Badge>
+                  <div className="flex flex-wrap gap-1.5">
+                    {r.isMaster && <Badge variant="default">Default</Badge>}
+                    <Badge variant={r.isVerified ? "success" : "warning"}>{r.parseStatus}</Badge>
+                  </div>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -203,8 +296,13 @@ export default function ResumesPage() {
                 )}
                 <div className="flex flex-wrap gap-2">
                   {r.parsedData && !r.isVerified && (
-                    <Button size="sm" onClick={() => setReviewingResume(r)}>
+                    <Button size="sm" onClick={() => openReview(r)}>
                       Review Parsed Info
+                    </Button>
+                  )}
+                  {!r.isMaster && (
+                    <Button size="sm" variant="outline" onClick={() => handleSetDefault(r.id)}>
+                      <Star className="h-3.5 w-3.5" /> Set as Default
                     </Button>
                   )}
                   <Button size="sm" variant="outline" onClick={() => handleDownload(r.id)}>

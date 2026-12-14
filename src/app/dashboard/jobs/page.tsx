@@ -1,9 +1,16 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
@@ -34,9 +41,25 @@ interface JobItem {
   description: string;
   applicationUrl: string | null;
   source: string;
+  postedAt?: string | null;
+  lastVerifiedAt?: string | null;
+  ageCategory?: "RECENT_7D" | "RECENT_14D" | "OLDER" | "UNKNOWN";
   skills: string[];
   isSaved: boolean;
   matchScore: number | null;
+}
+
+function getExternalLinkLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname.toLowerCase().replace(/\/+$/, "");
+    if (!path || path === "/careers" || path === "/jobs") {
+      return "Open Company Careers Page";
+    }
+    return "View Official Application";
+  } catch {
+    return "View Official Application";
+  }
 }
 
 interface DiscoveryStatus {
@@ -61,8 +84,13 @@ export default function JobsPage() {
   const [q, setQ] = useState("");
   const [workMode, setWorkMode] = useState("");
   const [employmentType, setEmploymentType] = useState("");
+  const [freshness, setFreshness] = useState("all");
   const [sort, setSort] = useState("best_match");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [showAdd, setShowAdd] = useState(false);
+  const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
+  const discoveryAbortRef = useRef<AbortController | null>(null);
 
   const [newTitle, setNewTitle] = useState("");
   const [newCompany, setNewCompany] = useState("");
@@ -76,7 +104,9 @@ export default function JobsPage() {
     if (q.trim()) params.set("q", q.trim());
     if (workMode) params.set("workMode", workMode);
     if (employmentType) params.set("employmentType", employmentType);
+    if (freshness && freshness !== "all") params.set("freshness", freshness);
     if (sort) params.set("sort", sort);
+    params.set("page", String(page));
     params.set("limit", "24");
 
     const [jobsRes, statusRes] = await Promise.all([
@@ -87,21 +117,30 @@ export default function JobsPage() {
     if (jobsRes.ok) {
       const data = await jobsRes.json();
       setJobs(data.jobs ?? []);
+      setTotalPages(data.pagination?.totalPages ?? 1);
     }
     if (statusRes.ok) {
       const sData = await statusRes.json();
       setDiscovery(sData);
     }
-  }, [q, workMode, employmentType, sort]);
+  }, [q, workMode, employmentType, freshness, sort, page]);
 
   useEffect(() => {
     loadJobs();
   }, [loadJobs]);
 
   const handleRefreshDiscovery = async () => {
+    discoveryAbortRef.current?.abort();
+    const controller = new AbortController();
+    discoveryAbortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+
     setRefreshing(true);
     try {
-      const res = await fetch("/api/discovery/refresh", { method: "POST" });
+      const res = await fetch("/api/discovery/refresh", {
+        method: "POST",
+        signal: controller.signal,
+      });
       const data = await res.json();
       if (!res.ok) {
         toast({ title: "Discovery refresh failed", description: data.error, variant: "error" });
@@ -113,9 +152,31 @@ export default function JobsPage() {
         variant: "success",
       });
       await loadJobs();
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        toast({
+          title: "Discovery cancelled or timed out",
+          description: "Showing the latest jobs currently saved in your feed.",
+          variant: "default",
+        });
+      } else {
+        toast({
+          title: "Discovery refresh failed",
+          description: "Unable to reach discovery service right now.",
+          variant: "error",
+        });
+      }
     } finally {
+      clearTimeout(timeoutId);
+      if (discoveryAbortRef.current === controller) {
+        discoveryAbortRef.current = null;
+      }
       setRefreshing(false);
     }
+  };
+
+  const handleCancelDiscovery = () => {
+    discoveryAbortRef.current?.abort();
   };
 
   const handleAddJob = async (e: React.FormEvent) => {
@@ -188,6 +249,11 @@ export default function JobsPage() {
             <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
             {refreshing ? "Discovering..." : "Refresh Worldwide Jobs"}
           </Button>
+          {refreshing && (
+            <Button variant="ghost" onClick={handleCancelDiscovery}>
+              Cancel
+            </Button>
+          )}
           <Button onClick={() => setShowAdd((p) => !p)}>
             <Plus className="h-4 w-4" /> Add / Import Job
           </Button>
@@ -208,21 +274,34 @@ export default function JobsPage() {
               </div>
               {discovery.latestRun && (
                 <p className="text-muted-foreground">
-                  Last run ({discovery.latestRun.status}): {discovery.latestRun.jobsFound} found,{" "}
-                  {discovery.latestRun.newJobs} new, {discovery.latestRun.matchesCreated} matches
-                  updated.
+                  Last run ({discovery.latestRun.status}
+                  {discovery.latestRun.finishedAt
+                    ? ` at ${formatDateShort(discovery.latestRun.finishedAt)}`
+                    : ""}
+                  ): {discovery.latestRun.jobsFound} found, {discovery.latestRun.newJobs} new,{" "}
+                  {discovery.latestRun.matchesCreated} matches updated.
                 </p>
               )}
             </div>
-            {discovery.latestRun?.sourceStatuses && (
-              <div className="flex flex-wrap gap-1.5">
-                {Object.entries(discovery.latestRun.sourceStatuses).map(([src, st]) => (
-                  <Badge key={src} variant={st.status === "OK" ? "success" : "warning"}>
-                    {src}: {st.count}
+            <div className="flex flex-wrap gap-1.5">
+              {discovery.latestRun?.sourceStatuses &&
+                Object.entries(discovery.latestRun.sourceStatuses).map(([src, st]) => (
+                  <Badge
+                    key={src}
+                    variant={st.status === "OK" ? "success" : "warning"}
+                    title={st.error ?? undefined}
+                  >
+                    {src}: {st.status === "OK" ? st.count : `Error (${st.error ?? "failed"})`}
                   </Badge>
                 ))}
-              </div>
-            )}
+              {discovery.latestRun &&
+                (discovery.latestRun.status === "FAILED" ||
+                  discovery.latestRun.status === "PARTIAL") && (
+                  <Button size="sm" variant="outline" onClick={handleRefreshDiscovery}>
+                    Retry Discovery
+                  </Button>
+                )}
+            </div>
           </CardContent>
         </Card>
       )}
@@ -286,11 +365,14 @@ export default function JobsPage() {
 
       <Card>
         <CardContent className="pt-5">
-          <div className="grid gap-3 sm:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-6">
             <Input
-              placeholder="Search title, company, or keywords..."
+              placeholder="Search title, company, or 'Role at Company'..."
               value={q}
-              onChange={(e) => setQ(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setQ(e.target.value);
+              }}
             />
             <Select
               value={workMode}
@@ -311,6 +393,18 @@ export default function JobsPage() {
                 { value: "INTERNSHIP", label: "Internship" },
                 { value: "GRADUATE", label: "Graduate" },
                 { value: "CONTRACT", label: "Contract" },
+              ]}
+            />
+            <Select
+              value={freshness}
+              onChange={(e) => setFreshness(e.target.value)}
+              options={[
+                { value: "all", label: "Posted: Any Time" },
+                { value: "24h", label: "Last 24 Hours" },
+                { value: "3d", label: "Last 3 Days" },
+                { value: "7d", label: "Last 7 Days" },
+                { value: "14d", label: "Last 14 Days" },
+                { value: "30d", label: "Last 30 Days" },
               ]}
             />
             <Select
@@ -345,18 +439,39 @@ export default function JobsPage() {
               <CardHeader>
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <CardTitle>{job.title}</CardTitle>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedJob(job)}
+                      className="text-left hover:underline"
+                    >
+                      <CardTitle>{job.title}</CardTitle>
+                    </button>
                     <CardDescription>
                       {job.company}
                       {job.location ? ` • ${job.location}` : ""} • {job.employmentType} •{" "}
-                      {job.source}
+                      {job.source} •{" "}
+                      {job.postedAt ? `Posted ${formatDateShort(job.postedAt)}` : "Date unknown"}
+                      {job.lastVerifiedAt
+                        ? ` • Verified ${formatDateShort(job.lastVerifiedAt)}`
+                        : ""}
                     </CardDescription>
                   </div>
-                  {job.matchScore !== null && (
-                    <Badge variant={job.matchScore >= 75 ? "success" : "default"}>
-                      {job.matchScore}% Match
-                    </Badge>
-                  )}
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {job.ageCategory === "RECENT_7D" && (
+                      <Badge variant="success">Recent (≤7d)</Badge>
+                    )}
+                    {job.ageCategory === "RECENT_14D" && (
+                      <Badge variant="default">≤14d</Badge>
+                    )}
+                    {job.ageCategory === "OLDER" && (
+                      <Badge variant="warning">Older listing</Badge>
+                    )}
+                    {job.matchScore !== null && (
+                      <Badge variant={job.matchScore >= 75 ? "success" : "default"}>
+                        {job.matchScore}% Match
+                      </Badge>
+                    )}
+                  </div>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -374,6 +489,9 @@ export default function JobsPage() {
                       <Zap className="h-3.5 w-3.5" /> Apply Now
                     </Link>
                   </Button>
+                  <Button size="sm" variant="outline" onClick={() => setSelectedJob(job)}>
+                    View Details
+                  </Button>
                   <Button size="sm" variant="outline" onClick={() => runMatch(job.id)}>
                     <Target className="h-3.5 w-3.5" /> Match
                   </Button>
@@ -381,12 +499,17 @@ export default function JobsPage() {
                     <Bookmark className={`h-3.5 w-3.5 ${job.isSaved ? "fill-current" : ""}`} />
                     {job.isSaved ? "Saved" : "Save"}
                   </Button>
-                  {isSafeHttpUrl(job.applicationUrl) && job.applicationUrl && (
+                  {isSafeHttpUrl(job.applicationUrl) && job.applicationUrl ? (
                     <Button size="sm" variant="ghost" asChild>
                       <a href={job.applicationUrl} target="_blank" rel="noopener noreferrer">
-                        <ExternalLink className="h-3.5 w-3.5" /> Link
+                        <ExternalLink className="h-3.5 w-3.5" />{" "}
+                        {getExternalLinkLabel(job.applicationUrl)}
                       </a>
                     </Button>
+                  ) : (
+                    <span className="self-center text-xs text-muted-foreground">
+                      No direct application URL provided
+                    </span>
                   )}
                 </div>
               </CardContent>
@@ -394,6 +517,94 @@ export default function JobsPage() {
           ))
         )}
       </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+          <span>
+            Page {page} of {totalPages}
+          </span>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Previous
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <Dialog open={Boolean(selectedJob)} onOpenChange={(open) => !open && setSelectedJob(null)}>
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+          {selectedJob && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{selectedJob.title}</DialogTitle>
+                <DialogDescription>
+                  {selectedJob.company}
+                  {selectedJob.location ? ` • ${selectedJob.location}` : ""} •{" "}
+                  {selectedJob.workMode ?? "Flexible"} •{" "}
+                  {selectedJob.postedAt
+                    ? `Posted ${formatDateShort(selectedJob.postedAt)}`
+                    : "Date unknown"}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-4">
+                {selectedJob.salaryRange && (
+                  <p className="text-sm font-medium text-foreground">
+                    Compensation: {selectedJob.salaryRange}
+                  </p>
+                )}
+                {selectedJob.skills.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedJob.skills.map((skill) => (
+                      <Badge key={skill} variant="outline">
+                        {skill}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-muted/30 p-3 text-xs leading-relaxed text-foreground">
+                  {selectedJob.description}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button asChild>
+                    <Link href={`/dashboard/one-click-apply?jobId=${selectedJob.id}`}>
+                      <Zap className="h-4 w-4" /> Prepare One-Click Apply
+                    </Link>
+                  </Button>
+                  {isSafeHttpUrl(selectedJob.applicationUrl) && selectedJob.applicationUrl ? (
+                    <Button variant="outline" asChild>
+                      <a
+                        href={selectedJob.applicationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <ExternalLink className="h-4 w-4" />{" "}
+                        {getExternalLinkLabel(selectedJob.applicationUrl)}
+                      </a>
+                    </Button>
+                  ) : (
+                    <span className="self-center text-xs text-muted-foreground">
+                      No direct application URL provided by source.
+                    </span>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

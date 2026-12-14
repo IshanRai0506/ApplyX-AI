@@ -76,6 +76,7 @@ export async function runWorldwideDiscovery(options: {
     },
   });
 
+  try {
   const sourceStatuses: Record<string, { status: string; count: number; error?: string }> = {};
   const errors: Array<{ source: string; message: string }> = [];
   const collected: NormalizedJob[] = [];
@@ -349,4 +350,22 @@ export async function runWorldwideDiscovery(options: {
     matchesCreated,
     sourceStatuses,
   };
+  } catch (err) {
+    await prisma.discoveryRun
+      .update({
+        where: { id: run.id },
+        data: {
+          status: "FAILED",
+          finishedAt: new Date(),
+          errors: [
+            {
+              source: "ENGINE",
+              message: err instanceof Error ? err.message : "Discovery run failed unexpectedly",
+            },
+          ],
+        },
+      })
+      .catch(() => {});
+    throw err;
+  }
 }

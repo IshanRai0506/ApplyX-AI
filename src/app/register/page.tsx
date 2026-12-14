@@ -1,26 +1,52 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getAuthCallbackUrl } from "@/lib/url";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
 
+const AUTH_TIMEOUT_MS = 15_000;
+
+function mapRegisterError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("already registered") || lower.includes("already exists")) {
+    return "An account with this email already exists. Try signing in or resetting your password.";
+  }
+  if (lower.includes("rate limit") || lower.includes("too many requests") || lower.includes("429")) {
+    return "Too many registration attempts. Please wait a moment before trying again.";
+  }
+  if (lower.includes("timed out")) {
+    return "Registration request timed out. Check your connection and try again.";
+  }
+  if (lower.includes("fetch") || lower.includes("network")) {
+    return "Network error while contacting authentication service. Please retry.";
+  }
+  return message;
+}
+
 export default function RegisterPage() {
+  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [verificationSent, setVerificationSent] = useState(false);
+  const inFlightRef = useRef(false);
 
-  const supabase = createSupabaseBrowserClient();
+  const supabase = useMemo(() => createSupabaseBrowserClient(), []);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlightRef.current || loading || oauthLoading || redirecting) return;
     setErrorMsg(null);
     if (!supabase) {
       setErrorMsg(
@@ -34,37 +60,78 @@ export default function RegisterPage() {
       return;
     }
 
+    inFlightRef.current = true;
     setLoading(true);
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { full_name: fullName },
-        emailRedirectTo: `${window.location.origin}/api/auth/callback?next=/onboarding`,
-      },
-    });
-    setLoading(false);
+    try {
+      const { data, error } = await Promise.race([
+        supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: { full_name: fullName.trim() },
+            emailRedirectTo: getAuthCallbackUrl("/onboarding"),
+          },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("Registration request timed out")), AUTH_TIMEOUT_MS)
+        ),
+      ]);
 
-    if (error) {
-      setErrorMsg(error.message);
-      return;
+      if (error) {
+        setErrorMsg(mapRegisterError(error.message));
+        return;
+      }
+
+      if (data.session) {
+        setRedirecting(true);
+        router.replace("/onboarding");
+        return;
+      }
+
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        setErrorMsg(
+          "An account with this email may already exist. Try signing in or resetting your password."
+        );
+        return;
+      }
+
+      setVerificationSent(true);
+    } catch (err) {
+      setErrorMsg(
+        mapRegisterError(err instanceof Error ? err.message : "Unable to create account right now.")
+      );
+    } finally {
+      inFlightRef.current = false;
+      setLoading(false);
     }
-
-    setVerificationSent(true);
   };
 
   const handleGoogleSignup = async () => {
+    if (inFlightRef.current || loading || oauthLoading || redirecting) return;
     if (!supabase) {
       setErrorMsg("Supabase Auth is not configured.");
       return;
     }
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo: `${window.location.origin}/api/auth/callback?next=/onboarding`,
-      },
-    });
-    if (error) setErrorMsg(error.message);
+    inFlightRef.current = true;
+    setOauthLoading(true);
+    setErrorMsg(null);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: getAuthCallbackUrl("/onboarding"),
+        },
+      });
+      if (error) {
+        setErrorMsg(mapRegisterError(error.message));
+        setOauthLoading(false);
+        inFlightRef.current = false;
+      }
+    } catch (err) {
+      setErrorMsg(mapRegisterError(err instanceof Error ? err.message : "Google sign-up failed."));
+      setOauthLoading(false);
+      inFlightRef.current = false;
+    }
   };
 
   return (
@@ -143,8 +210,17 @@ export default function RegisterPage() {
                     placeholder="••••••••"
                   />
                 </div>
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? "Creating account..." : "Create Account"}
+                <Button
+                  type="submit"
+                  className="w-full"
+                  disabled={loading || oauthLoading || redirecting}
+                  aria-busy={loading || redirecting}
+                >
+                  {redirecting
+                    ? "Redirecting..."
+                    : loading
+                    ? "Creating account..."
+                    : "Create Account"}
                 </Button>
               </form>
 
@@ -157,8 +233,14 @@ export default function RegisterPage() {
                 </div>
               </div>
 
-              <Button type="button" variant="outline" className="w-full" onClick={handleGoogleSignup}>
-                Sign up with Google
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={loading || oauthLoading || redirecting}
+                onClick={handleGoogleSignup}
+              >
+                {oauthLoading ? "Connecting to Google..." : "Sign up with Google"}
               </Button>
             </>
           )}

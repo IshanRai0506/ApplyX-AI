@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { Copy, Wand2 } from "lucide-react";
 
 const PRESET_QUESTIONS = [
@@ -24,11 +25,16 @@ export default function AssistantPage() {
   const [tone, setTone] = useState("PROFESSIONAL");
   const [answer, setAnswer] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [providerUsed, setProviderUsed] = useState<string | null>(null);
+  const [consentRequired, setConsentRequired] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const runAction = async (action: "GENERATE" | "SHORTEN" | "EXPAND") => {
+  const runAction = async (action: "GENERATE" | "SHORTEN" | "EXPAND", localOnly = false) => {
     setLoading(true);
     setErrorMsg(null);
+    setFallbackNotice(null);
+    setConsentRequired(false);
     try {
       const res = await fetch("/api/ai/answers", {
         method: "POST",
@@ -38,16 +44,26 @@ export default function AssistantPage() {
           tone,
           action,
           existingAnswer: answer || undefined,
+          localOnly,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 403 && data.code === "AI_CONSENT_REQUIRED") {
+          setConsentRequired(true);
+        }
         setErrorMsg(data.error || "Assistant request failed.");
         toast({ title: "Assistant failed", description: data.error, variant: "error" });
         return;
       }
       setAnswer(data.answerRecord?.answer ?? "");
-      toast({ title: "Response ready", variant: "success" });
+      setProviderUsed(data.provider ?? null);
+      setFallbackNotice(data.isFallback ? data.notice ?? "Drafted from your saved profile." : null);
+      toast({
+        title: data.isFallback ? "Profile-grounded draft ready (fallback)" : "Response ready",
+        description: data.isFallback ? data.notice : undefined,
+        variant: data.isFallback ? "default" : "success",
+      });
     } finally {
       setLoading(false);
     }
@@ -61,6 +77,45 @@ export default function AssistantPage() {
           Prepare grounded answers to common application questions with tone and length controls.
         </p>
       </div>
+
+      {fallbackNotice && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          {fallbackNotice}
+        </div>
+      )}
+      {consentRequired && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+          <span>
+            Accept <strong>External AI Processing Consent</strong> to send PII-redacted career
+            details to Google Gemini, or draft locally without external AI.
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              onClick={async () => {
+                await fetch("/api/ai/consent", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ decision: "ACCEPT" }),
+                });
+                await runAction("GENERATE", false);
+              }}
+            >
+              Accept &amp; Retry with Gemini
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => runAction("GENERATE", true)}>
+              Draft Locally (No External AI)
+            </Button>
+          </div>
+        </div>
+      )}
+      {providerUsed && (
+        <div className="text-xs text-muted-foreground">
+          Source: <span className="font-medium uppercase">{providerUsed}</span>
+        </div>
+      )}
+
+      <AiConsentBanner />
 
       <Card>
         <CardHeader>

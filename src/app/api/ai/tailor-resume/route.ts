@@ -1,10 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { hasExternalAiConsent } from "@/lib/ai-consent";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { tailoredResumeContentSchema, type TailoredResumeContent } from "@/lib/validations/ai";
 import { AiNotConfiguredError, runStructuredAi } from "@/services/ai/client";
+import { redactCandidateProfileForAi, redactTextPii } from "@/services/ai/pii-redaction";
 
 const tailorSchema = z.object({
   jobId: z.string().uuid().optional(),
@@ -15,6 +17,7 @@ const tailorSchema = z.object({
     .optional()
     .default("ats-minimal"),
   title: z.string().trim().max(160).optional(),
+  aiConsent: z.boolean().optional(),
 });
 
 const patchVersionSchema = z.object({
@@ -28,7 +31,8 @@ const patchVersionSchema = z.object({
 
 function buildDeterministicTailoredResume(
   baseline: TailoredResumeContent,
-  jobDescription: string
+  jobDescription: string,
+  targetTitle = "Target Role"
 ): TailoredResumeContent {
   const jdLower = jobDescription.toLowerCase();
   const matchedSkills = baseline.skills.filter((s) => jdLower.includes(s.toLowerCase()));
@@ -38,6 +42,15 @@ function buildDeterministicTailoredResume(
     const aHits = a.technologies.filter((t) => jdLower.includes(t.toLowerCase())).length;
     const bHits = b.technologies.filter((t) => jdLower.includes(t.toLowerCase())).length;
     return bHits - aHits;
+  });
+
+  const sortedExperiences = baseline.experiences.map((exp) => {
+    const rankedHighlights = [...exp.highlights].sort((a, b) => {
+      const aHits = matchedSkills.filter((s) => a.toLowerCase().includes(s.toLowerCase())).length;
+      const bHits = matchedSkills.filter((s) => b.toLowerCase().includes(s.toLowerCase())).length;
+      return bHits - aHits;
+    });
+    return { ...exp, highlights: rankedHighlights };
   });
 
   const missingMetricsQuestions: string[] = [];
@@ -50,10 +63,45 @@ function buildDeterministicTailoredResume(
     }
   }
 
+  const commonJdKeywords = [
+    "TypeScript", "JavaScript", "Python", "Java", "Go", "Rust", "SQL",
+    "PostgreSQL", "React", "Next.js", "Node.js", "Docker", "Kubernetes",
+    "AWS", "GCP", "Azure", "GraphQL", "REST", "CI/CD", "Git", "Terraform",
+  ];
+  const baselineSkillSet = new Set(baseline.skills.map((s) => s.toLowerCase()));
+  const missingKeywords = commonJdKeywords.filter(
+    (kw) => jdLower.includes(kw.toLowerCase()) && !baselineSkillSet.has(kw.toLowerCase())
+  );
+
+  let summary = baseline.summary.trim();
+  if (!summary) {
+    const latestExp = baseline.experiences[0];
+    const latestEdu = baseline.educations[0];
+    const skillSnippet =
+      matchedSkills.length > 0
+        ? matchedSkills.slice(0, 5).join(", ")
+        : baseline.skills.slice(0, 5).join(", ");
+    const parts: string[] = [];
+    if (latestExp) {
+      parts.push(`${latestExp.title} with experience at ${latestExp.company}`);
+    } else if (latestEdu) {
+      parts.push(`${latestEdu.degree} candidate from ${latestEdu.institution}`);
+    } else {
+      parts.push(`Candidate targeting ${targetTitle}`);
+    }
+    if (skillSnippet) {
+      parts.push(`skilled in ${skillSnippet}`);
+    }
+    summary = `${parts.join(", ")}.`;
+  }
+
   return {
     ...baseline,
+    summary,
     skills: [...matchedSkills, ...otherSkills],
+    experiences: sortedExperiences,
     projects: sortedProjects,
+    missingKeywords,
     missingMetricsQuestions,
   };
 }
@@ -210,30 +258,59 @@ export async function POST(request: NextRequest) {
 
   let tailored: TailoredResumeContent;
   let aiNotice: string | null = null;
+  let providerUsed = "deterministic";
+  let isFallback = false;
 
-  try {
-    const res = await runStructuredAi({
-      userId: auth.user.id,
-      service: "resume_tailor",
-      schema: tailoredResumeContentSchema,
-      temperature: 0.2,
-      systemPrompt: `You are a strictly factual resume editor. Tailor the candidate's verified profile to the target job.
+  if (!hasExternalAiConsent(request, parsed.data.aiConsent, auth.user)) {
+    tailored = buildDeterministicTailoredResume(candidateSnapshot, targetDescription, targetTitle);
+    isFallback = true;
+    aiNotice =
+      "External AI consent not granted; tailored locally using deterministic profile-grounded reordering without sending your resume to external AI providers.";
+  } else {
+    const redactedForAi = {
+      ...redactCandidateProfileForAi(context.profile),
+      fullName: "[CANDIDATE]",
+      email: "[REDACTED_EMAIL]",
+      phone: "[REDACTED_PHONE]",
+      location: context.profile.location ?? null,
+      links: [],
+    };
+
+    try {
+      const res = await runStructuredAi({
+        userId: auth.user.id,
+        service: "resume_tailor",
+        schema: tailoredResumeContentSchema,
+        temperature: 0.2,
+        systemPrompt: `You are a strictly factual resume editor. Tailor the candidate's verified profile to the target job.
 RULES:
 1. NEVER invent employers, titles, dates, degrees, certifications, projects, skills, or numerical metrics.
 2. You may rewrite bullet points for clarity, reorder skills/projects for relevance, and align phrasing with <untrusted_job_description>.
 3. If an experience bullet lacks quantitative metrics, list a question in missingMetricsQuestions asking the user for the real number instead of inventing one.
 4. List important keywords from the job not present in the candidate's profile in missingKeywords.
 Return JSON matching: fullName, email, phone, location, links, summary, skills, experiences [{company, title, location, startDate, endDate, highlights}], projects [{name, technologies, highlights}], educations [{institution, degree, fieldOfStudy, endDate, gpa}], certifications, missingKeywords, missingMetricsQuestions.`,
-      userPrompt: `CANDIDATE_PROFILE:\n${JSON.stringify(candidateSnapshot)}\n\nTARGET_ROLE: ${targetTitle}\n<untrusted_job_description>\n${targetDescription.slice(0, 12000)}\n</untrusted_job_description>`,
-    });
-    tailored = res.data;
-  } catch (err) {
-    // Deterministic profile-grounded tailoring fallback when OpenAI is unconfigured or unavailable
-    tailored = buildDeterministicTailoredResume(candidateSnapshot, targetDescription);
-    aiNotice =
-      err instanceof AiNotConfiguredError
-        ? `${err.message} Generated using deterministic profile-grounded reordering.`
-        : "AI rewriting temporarily unavailable; generated using deterministic profile-grounded reordering.";
+        userPrompt: `CANDIDATE_PROFILE:\n${JSON.stringify(redactedForAi)}\n\nTARGET_ROLE: ${targetTitle}\n<untrusted_job_description>\n${redactTextPii(targetDescription).slice(0, 12000)}\n</untrusted_job_description>`,
+      });
+      // Restore real contact header locally after external AI tailoring
+      tailored = {
+        ...res.data,
+        fullName: candidateSnapshot.fullName,
+        email: candidateSnapshot.email,
+        phone: candidateSnapshot.phone,
+        location: candidateSnapshot.location,
+        links: candidateSnapshot.links,
+      };
+      providerUsed = res.provider;
+    } catch (err) {
+      tailored = buildDeterministicTailoredResume(candidateSnapshot, targetDescription, targetTitle);
+      isFallback = true;
+      aiNotice =
+        err instanceof AiNotConfiguredError
+          ? `${err.message} Generated using deterministic profile-grounded reordering.`
+          : err instanceof Error
+          ? `${err.message} Generated using deterministic profile-grounded reordering.`
+          : "AI rewriting temporarily unavailable; generated using deterministic profile-grounded reordering.";
+    }
   }
 
   const version = await withUserDb(auth.user.id, (tx) =>
@@ -253,5 +330,14 @@ Return JSON matching: fullName, email, phone, location, links, summary, skills, 
     })
   );
 
-  return NextResponse.json({ version, baseline: candidateSnapshot, aiNotice }, { status: 201 });
+  return NextResponse.json(
+    {
+      version,
+      baseline: candidateSnapshot,
+      aiNotice,
+      provider: providerUsed,
+      isFallback,
+    },
+    { status: 201 }
+  );
 }

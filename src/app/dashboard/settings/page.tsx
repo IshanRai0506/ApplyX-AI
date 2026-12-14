@@ -6,12 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { Download, Trash2 } from "lucide-react";
 
 export default function SettingsPage() {
   const router = useRouter();
   const { toast } = useToast();
-  const [services, setServices] = useState<Record<string, string> | null>(null);
+  const [services, setServices] = useState<Record<string, unknown> | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
@@ -56,17 +57,44 @@ export default function SettingsPage() {
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           {services ? (
-            Object.entries(services).map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between rounded-lg border p-3 text-sm">
-                <span className="capitalize">{k}</span>
-                <Badge variant={v === "connected" || v === "configured" ? "success" : "outline"}>
-                  {v}
-                </Badge>
-              </div>
-            ))
+            Object.entries(services).map(([k, v]) => {
+              const displayValue =
+                typeof v === "object" && v !== null
+                  ? Object.entries(v as Record<string, boolean>)
+                      .filter(([, enabled]) => enabled)
+                      .map(([name]) => name)
+                      .join(", ") || "none configured"
+                  : String(v);
+              const isOk =
+                displayValue === "connected" ||
+                displayValue === "configured" ||
+                (typeof v === "object" && v !== null && displayValue !== "none configured");
+              return (
+                <div
+                  key={k}
+                  className="flex items-center justify-between rounded-lg border p-3 text-sm"
+                >
+                  <span className="capitalize">{k}</span>
+                  <Badge variant={isOk ? "success" : "outline"}>{displayValue}</Badge>
+                </div>
+              );
+            })
           ) : (
             <p className="text-sm text-muted-foreground">Checking service status...</p>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>AI Provider Health &amp; Privacy Consent</CardTitle>
+          <CardDescription>
+            Verify live AI provider connectivity (Gemini default, Groq backup, optional OpenAI)
+            and control whether PII-redacted career data may be sent externally.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <AiConsentBanner />
         </CardContent>
       </Card>
 

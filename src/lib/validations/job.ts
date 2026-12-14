@@ -30,6 +30,7 @@ export const jobFilterSchema = z.object({
   employmentType: employmentTypeEnum.optional(),
   experienceLevel: z.string().trim().max(40).optional(),
   skill: z.string().trim().max(80).optional(),
+  freshness: z.enum(["24h", "3d", "7d", "14d", "30d", "all"]).optional().default("all"),
   sort: z
     .enum(["newest", "best_match", "salary", "remote", "closing_soon", "deadline", "title"])
     .optional()

@@ -30,10 +30,14 @@ export default function AnalyzerPage() {
   const [description, setDescription] = useState("");
   const [loading, setLoading] = useState(false);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [providerUsed, setProviderUsed] = useState<string | null>(null);
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+    setFallbackNotice(null);
+    setProviderUsed(null);
     try {
       const res = await fetch("/api/jobs/analyze", {
         method: "POST",
@@ -46,7 +50,13 @@ export default function AnalyzerPage() {
         return;
       }
       setAnalysis(data.analysis);
-      toast({ title: "Job description analyzed & saved!", variant: "success" });
+      setProviderUsed(data.provider ?? null);
+      setFallbackNotice(data.isFallback ? data.notice ?? "Used deterministic keyword extraction." : null);
+      toast({
+        title: data.isFallback ? "Job description analyzed (deterministic fallback)" : "Job description analyzed & saved!",
+        description: data.isFallback ? data.notice : undefined,
+        variant: data.isFallback ? "default" : "success",
+      });
     } finally {
       setLoading(false);
     }
@@ -60,6 +70,17 @@ export default function AnalyzerPage() {
           Paste any job description to extract structured requirements, core skills, and keywords.
         </p>
       </div>
+
+      {fallbackNotice && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          {fallbackNotice}
+        </div>
+      )}
+      {providerUsed && (
+        <div className="text-xs text-muted-foreground">
+          Source: <span className="font-medium uppercase">{providerUsed}</span>
+        </div>
+      )}
 
       <Card>
         <CardHeader>

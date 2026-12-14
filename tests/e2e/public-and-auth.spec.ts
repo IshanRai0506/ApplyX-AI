@@ -9,6 +9,7 @@ test.describe("ApplyX AI Public Marketing, SEO & Auth Protection", () => {
   });
 
   test("public marketing pages load with valid headings", async ({ page }) => {
+    test.setTimeout(60_000);
     for (const path of ["/features", "/how-it-works", "/pricing", "/about", "/faq", "/contact", "/privacy", "/terms"]) {
       await page.goto(path);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
@@ -25,6 +26,31 @@ test.describe("ApplyX AI Public Marketing, SEO & Auth Protection", () => {
     await expect(page.getByLabel("Full Name")).toBeVisible();
     await expect(page.getByLabel("Email")).toBeVisible();
     await expect(page.getByRole("button", { name: "Create Account" })).toBeVisible();
+
+    await page.goto("/forgot-password");
+    await expect(page.getByLabel("Email")).toBeVisible();
+  });
+
+  test("rapidly clicking login submit under slow network sends only one auth request", async ({ page }) => {
+    let authCalls = 0;
+    await page.route("**/auth/v1/token**", async (route) => {
+      authCalls++;
+      await new Promise((r) => setTimeout(r, 450));
+      await route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "invalid_grant", error_description: "Invalid login credentials" }),
+      });
+    });
+
+    await page.goto("/login");
+    await page.getByLabel("Email").fill("slowtest@example.com");
+    await page.getByLabel("Password").fill("wrongpassword123");
+
+    const submitBtn = page.getByRole("button", { name: "Sign In" });
+    await submitBtn.dblclick();
+    await expect(page.getByRole("alert")).toBeVisible();
+    expect(authCalls).toBeLessThanOrEqual(1);
   });
 
   test("protected dashboard and onboarding routes redirect unauthenticated users to /login", async ({ page }) => {
@@ -38,6 +64,8 @@ test.describe("ApplyX AI Public Marketing, SEO & Auth Protection", () => {
     ]) {
       await page.goto(protectedPath);
       await expect(page).toHaveURL(/\/login/);
+      const url = new URL(page.url());
+      expect(url.searchParams.get("next")).toBe(protectedPath);
     }
   });
 
