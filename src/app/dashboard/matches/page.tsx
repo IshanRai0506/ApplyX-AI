@@ -8,7 +8,22 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
-import { Target, Zap } from "lucide-react";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { RefreshCw, Sparkles, Target, Zap } from "lucide-react";
+
+interface CareerInsights {
+  targetRoles: string[];
+  strengths: string[];
+  skillGaps: string[];
+  actionPlan: string[];
+  jobRecommendations: Array<{
+    jobId: string;
+    title: string;
+    company: string;
+    fitReason: string;
+    priority: "HIGH" | "MEDIUM" | "LOW";
+  }>;
+}
 
 interface JobOption {
   id: string;
@@ -37,7 +52,15 @@ export default function MatchesPage() {
   const [jobs, setJobs] = useState<JobOption[]>([]);
   const [selectedJobId, setSelectedJobId] = useState("");
   const [match, setMatch] = useState<MatchReport | null>(null);
+  const [matchProvider, setMatchProvider] = useState<string | null>(null);
+  const [matchNotice, setMatchNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const [insights, setInsights] = useState<CareerInsights | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsProvider, setInsightsProvider] = useState<string | null>(null);
+  const [insightsNotice, setInsightsNotice] = useState<string | null>(null);
+  const [insightsConsentRequired, setInsightsConsentRequired] = useState(false);
 
   useEffect(() => {
     fetch("/api/jobs?limit=50")
@@ -53,6 +76,8 @@ export default function MatchesPage() {
   const handleCalculate = async () => {
     if (!selectedJobId) return;
     setLoading(true);
+    setMatchNotice(null);
+    setMatchProvider(null);
     try {
       const res = await fetch("/api/jobs/match", {
         method: "POST",
@@ -65,19 +90,60 @@ export default function MatchesPage() {
         return;
       }
       setMatch(data.match);
+      setMatchProvider(data.provider ?? null);
+      setMatchNotice(data.isFallback ? data.notice ?? "Calculated locally." : null);
+      toast({
+        title: data.isFallback ? "Compatibility calculated (local fallback)" : "AI match analysis ready!",
+        variant: data.isFallback ? "default" : "success",
+      });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLoadCareerInsights = async (localOnly = false) => {
+    setInsightsLoading(true);
+    setInsightsNotice(null);
+    setInsightsConsentRequired(false);
+    try {
+      const res = await fetch("/api/ai/career-insights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ localOnly }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 403 && data.code === "AI_CONSENT_REQUIRED") {
+          setInsightsConsentRequired(true);
+        }
+        toast({ title: "Career insights unavailable", description: data.error, variant: "error" });
+        return;
+      }
+      setInsights(data.insights);
+      setInsightsProvider(data.provider ?? null);
+      setInsightsNotice(data.isFallback ? data.notice ?? "Generated locally." : null);
+      toast({
+        title: data.isFallback
+          ? "Career recommendations ready (local fallback)"
+          : "Gemini career recommendations ready!",
+        variant: data.isFallback ? "default" : "success",
+      });
+    } finally {
+      setInsightsLoading(false);
     }
   };
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Intelligent Job Matching</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Intelligent Job Matching &amp; AI Insights</h1>
         <p className="text-sm text-muted-foreground">
-          Transparent weighted compatibility breakdown comparing your verified profile with any job.
+          Weighted compatibility scoring, Gemini AI match explanations, skill-gap analysis, and
+          personalized job recommendations.
         </p>
       </div>
+
+      <AiConsentBanner />
 
       <Card>
         <CardContent className="flex flex-col gap-3 pt-5 sm:flex-row">
@@ -93,6 +159,14 @@ export default function MatchesPage() {
           <Button onClick={handleCalculate} disabled={loading || !selectedJobId}>
             <Target className="h-4 w-4" /> {loading ? "Calculating..." : "Analyze Compatibility"}
           </Button>
+          <Button
+            variant="outline"
+            onClick={() => handleLoadCareerInsights(false)}
+            disabled={insightsLoading}
+          >
+            <Sparkles className="h-4 w-4" />
+            {insightsLoading ? "Analyzing..." : "Career & Job Recommendations"}
+          </Button>
           {selectedJobId && (
             <Button variant="outline" asChild>
               <Link href={`/dashboard/one-click-apply?jobId=${selectedJobId}`}>
@@ -103,18 +177,155 @@ export default function MatchesPage() {
         </CardContent>
       </Card>
 
+      {matchNotice && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          <span>{matchNotice}</span>
+          <Button size="sm" variant="outline" onClick={handleCalculate} disabled={loading}>
+            <RefreshCw className="h-3.5 w-3.5" /> Retry AI Match
+          </Button>
+        </div>
+      )}
+
+      {insightsConsentRequired && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+          <span>
+            Accept <strong>External AI Processing Consent</strong> to generate Gemini career &amp;
+            job recommendations, or run locally.
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              onClick={async () => {
+                await fetch("/api/ai/consent", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ decision: "ACCEPT" }),
+                });
+                await handleLoadCareerInsights(false);
+              }}
+            >
+              Accept &amp; Retry with Gemini
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => handleLoadCareerInsights(true)}>
+              Generate Locally
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {insightsNotice && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          {insightsNotice}
+        </div>
+      )}
+
+      {insights && (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle>Career &amp; Personalized Job Recommendations</CardTitle>
+                <CardDescription>
+                  Target roles, skill gaps, and recommended opportunities grounded in your profile.
+                </CardDescription>
+              </div>
+              {insightsProvider && (
+                <Badge variant={insightsProvider === "deterministic" ? "warning" : "success"}>
+                  Source: {insightsProvider.toUpperCase()}
+                </Badge>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-3">
+              <div>
+                <p className="text-xs font-semibold text-foreground">Recommended Target Roles</p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {insights.targetRoles.map((role) => (
+                    <Badge key={role} variant="default">
+                      {role}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-foreground">Skill Gaps to Close</p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {insights.skillGaps.length > 0 ? (
+                    insights.skillGaps.map((gap) => (
+                      <Badge key={gap} variant="warning">
+                        {gap}
+                      </Badge>
+                    ))
+                  ) : (
+                    <span className="text-xs text-muted-foreground">No major gaps flagged</span>
+                  )}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-foreground">Action Plan</p>
+                <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                  {insights.actionPlan.map((step, idx) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            {insights.jobRecommendations.length > 0 && (
+              <div className="space-y-2 border-t border-border pt-4">
+                <p className="text-xs font-semibold text-foreground">Recommended Jobs</p>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {insights.jobRecommendations.map((rec) => (
+                    <div
+                      key={rec.jobId}
+                      className="flex flex-col justify-between gap-2 rounded-lg border border-border p-3 text-xs"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-foreground">
+                            {rec.title || "Recommended Role"}
+                            {rec.company ? ` — ${rec.company}` : ""}
+                          </span>
+                          <Badge variant={rec.priority === "HIGH" ? "success" : "outline"}>
+                            {rec.priority}
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-muted-foreground">{rec.fitReason}</p>
+                      </div>
+                      <Button size="sm" variant="outline" asChild className="w-fit">
+                        <Link href={`/dashboard/one-click-apply?jobId=${rec.jobId}`}>
+                          <Zap className="h-3.5 w-3.5" /> Prepare Application
+                        </Link>
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {match && (
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle>Overall Compatibility: {match.overallScore}%</CardTitle>
                   <CardDescription>{match.explanation}</CardDescription>
                 </div>
-                <Badge variant={match.overallScore >= 75 ? "success" : "default"}>
-                  {match.overallScore}%
-                </Badge>
+                <div className="flex items-center gap-2">
+                  {matchProvider && (
+                    <Badge variant={matchProvider === "deterministic" ? "warning" : "success"}>
+                      {matchProvider.toUpperCase()}
+                    </Badge>
+                  )}
+                  <Badge variant={match.overallScore >= 75 ? "success" : "default"}>
+                    {match.overallScore}%
+                  </Badge>
+                </div>
               </div>
             </CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">

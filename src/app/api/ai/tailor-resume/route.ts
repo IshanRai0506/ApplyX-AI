@@ -13,9 +13,10 @@ const tailorSchema = z.object({
   jobTitle: z.string().trim().max(180).optional(),
   jobDescription: z.string().trim().max(25000).optional(),
   templateId: z
-    .enum(["ats-minimal", "modern-professional", "software-engineer", "graduate-fresher"])
+    .enum(["ats-minimal", "professional", "modern-professional", "software-engineer", "graduate-fresher"])
     .optional()
     .default("ats-minimal"),
+  baseResumeId: z.string().uuid().optional(),
   title: z.string().trim().max(160).optional(),
   aiConsent: z.boolean().optional(),
 });
@@ -24,7 +25,7 @@ const patchVersionSchema = z.object({
   versionId: z.string().uuid(),
   title: z.string().trim().min(1).max(160).optional(),
   templateId: z
-    .enum(["ats-minimal", "modern-professional", "software-engineer", "graduate-fresher"])
+    .enum(["ats-minimal", "professional", "modern-professional", "software-engineer", "graduate-fresher"])
     .optional(),
   contentJson: tailoredResumeContentSchema.optional(),
 });
@@ -167,6 +168,29 @@ export async function PATCH(request: NextRequest) {
   return NextResponse.json({ version: updated });
 }
 
+export async function DELETE(request: NextRequest) {
+  const auth = await requireApiUser();
+  if (auth.errorResponse) return auth.errorResponse;
+
+  const url = new URL(request.url);
+  const versionId = url.searchParams.get("versionId");
+  if (!versionId || !z.string().uuid().safeParse(versionId).success) {
+    return NextResponse.json({ error: "Invalid versionId" }, { status: 400 });
+  }
+
+  const deleted = await withUserDb(auth.user.id, (tx) =>
+    tx.resumeVersion.deleteMany({
+      where: { id: versionId, userId: auth.user.id },
+    })
+  );
+
+  if (deleted.count === 0) {
+    return NextResponse.json({ error: "Resume version not found" }, { status: 404 });
+  }
+
+  return NextResponse.json({ deleted: true });
+}
+
 export async function POST(request: NextRequest) {
   const auth = await requireApiUser();
   if (auth.errorResponse) return auth.errorResponse;
@@ -205,7 +229,16 @@ export async function POST(request: NextRequest) {
         })
       : null;
     const versionCount = await tx.resumeVersion.count({ where: { userId: auth.user.id } });
-    return { profile, job, versionCount };
+    const baseResume = parsed.data.baseResumeId
+      ? await tx.resume.findFirst({
+          where: { id: parsed.data.baseResumeId, userId: auth.user.id },
+          select: { id: true, title: true, extractedText: true },
+        })
+      : await tx.resume.findFirst({
+          where: { userId: auth.user.id, isMaster: true },
+          select: { id: true, title: true, extractedText: true },
+        });
+    return { profile, job, versionCount, baseResume };
   });
 
   if (!context.profile) {
@@ -282,14 +315,18 @@ export async function POST(request: NextRequest) {
         service: "resume_tailor",
         schema: tailoredResumeContentSchema,
         temperature: 0.2,
-        systemPrompt: `You are a strictly factual resume editor. Tailor the candidate's verified profile to the target job.
+        systemPrompt: `You are a strictly factual senior resume writer. Produce a complete, ATS-friendly, multi-section tailored resume grounded in CANDIDATE_PROFILE and optional BASE_RESUME_EXCERPT.
 RULES:
 1. NEVER invent employers, titles, dates, degrees, certifications, projects, skills, or numerical metrics.
-2. You may rewrite bullet points for clarity, reorder skills/projects for relevance, and align phrasing with <untrusted_job_description>.
+2. Write a strong 2-3 sentence factual summary, prioritize relevant skills, refine experience/project bullets for clarity, and include education, certifications, and projects.
 3. If an experience bullet lacks quantitative metrics, list a question in missingMetricsQuestions asking the user for the real number instead of inventing one.
 4. List important keywords from the job not present in the candidate's profile in missingKeywords.
 Return JSON matching: fullName, email, phone, location, links, summary, skills, experiences [{company, title, location, startDate, endDate, highlights}], projects [{name, technologies, highlights}], educations [{institution, degree, fieldOfStudy, endDate, gpa}], certifications, missingKeywords, missingMetricsQuestions.`,
-        userPrompt: `CANDIDATE_PROFILE:\n${JSON.stringify(redactedForAi)}\n\nTARGET_ROLE: ${targetTitle}\n<untrusted_job_description>\n${redactTextPii(targetDescription).slice(0, 12000)}\n</untrusted_job_description>`,
+        userPrompt: `CANDIDATE_PROFILE:\n${JSON.stringify(redactedForAi)}\n\nBASE_RESUME_EXCERPT:\n${
+          context.baseResume?.extractedText
+            ? redactTextPii(context.baseResume.extractedText).slice(0, 4000)
+            : "None"
+        }\n\nTARGET_ROLE: ${targetTitle}\n<untrusted_job_description>\n${redactTextPii(targetDescription).slice(0, 12000)}\n</untrusted_job_description>`,
       });
       // Restore real contact header locally after external AI tailoring
       tailored = {

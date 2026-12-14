@@ -1,3 +1,4 @@
+import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
 import { isSafeHttpUrl } from "@/lib/utils";
 import {
   inferEmploymentType,
@@ -55,11 +56,12 @@ export const greenhouseAdapter: JobSourceAdapter = {
           if (!isSafeHttpUrl(j.absolute_url)) continue;
           const desc = stripHtml(j.content || j.title);
           const loc = j.location?.name || null;
+          const locInfo = classifyJobLocation(loc, Boolean(loc?.toLowerCase().includes("remote")));
           results.push({
             title: j.title.trim(),
             company: board,
-            country: loc?.split(",").pop()?.trim() || null,
-            city: loc?.split(",")[0]?.trim() || null,
+            country: locInfo.country,
+            city: locInfo.city,
             location: loc,
             workMode: loc?.toLowerCase().includes("remote") ? "REMOTE" : null,
             employmentType: inferEmploymentType(undefined, j.title),
@@ -67,12 +69,12 @@ export const greenhouseAdapter: JobSourceAdapter = {
             salaryRange: null,
             salaryMin: null,
             salaryMax: null,
-            currency: "USD",
+            currency: locInfo.country === "India" ? "INR" : "USD",
             requiredSkills: [],
             preferredSkills: [],
             skills: [],
             description: desc.slice(0, 15000),
-            postedAt: j.updated_at ? new Date(j.updated_at) : new Date(),
+            postedAt: parseSafeDate(j.updated_at),
             expiresAt: null,
             applicationUrl: j.absolute_url,
             atsPlatform: "GREENHOUSE",

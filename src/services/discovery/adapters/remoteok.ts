@@ -1,3 +1,4 @@
+import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
 import { isSafeHttpUrl } from "@/lib/utils";
 import { detectAtsPlatform } from "@/services/applications/readiness";
 import {
@@ -53,12 +54,13 @@ export const remoteOkAdapter: JobSourceAdapter = {
           const ats = detectAtsPlatform(appUrl);
           const sMin = typeof j.salary_min === "number" && j.salary_min > 0 ? j.salary_min : null;
           const sMax = typeof j.salary_max === "number" && j.salary_max > 0 ? j.salary_max : null;
+          const locInfo = classifyJobLocation(j.location || "Worldwide (Remote)", true);
 
           return {
             title: j.position!.trim(),
             company: j.company!.trim(),
-            country: j.location?.trim() || "Worldwide",
-            city: null,
+            country: locInfo.country,
+            city: locInfo.city,
             location: j.location?.trim() || "Worldwide (Remote)",
             workMode: "REMOTE",
             employmentType: inferEmploymentType(undefined, j.position),
@@ -71,7 +73,7 @@ export const remoteOkAdapter: JobSourceAdapter = {
             preferredSkills: [],
             skills,
             description: cleanDesc.slice(0, 15000),
-            postedAt: j.date ? new Date(j.date) : new Date(),
+            postedAt: parseSafeDate(j.date),
             expiresAt: null,
             applicationUrl: appUrl,
             atsPlatform: ats.platform,

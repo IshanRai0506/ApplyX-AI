@@ -4,6 +4,13 @@ import {
   getFreshnessCutoff,
   parseJobSearchQuery,
 } from "@/lib/jobs/search";
+import {
+  classifyJobLocation,
+  inferJobCategory,
+  isUnrelatedNonTechRole,
+  matchesExperienceBucket,
+  parseSafeDate,
+} from "@/lib/jobs/location-and-category";
 import { mapPackToFormFields } from "../../extension/src/field-mapper";
 
 describe("Job search query parsing and freshness cutoffs", () => {
@@ -89,5 +96,48 @@ describe("Extension portal-specific adapters", () => {
       { fieldKey: "1", value: "Grace Hopper", matchedBy: "fullName" },
       { fieldKey: "2", value: "https://linkedin.com/in/grace", matchedBy: "linkedinUrl" },
     ]);
+  });
+});
+
+describe("Phase 4 — India-first location, category, and date honesty", () => {
+  it("distinguishes Indian cities, Worldwide remote, and country-restricted remote jobs", () => {
+    const blr = classifyJobLocation("Bangalore, India", true);
+    expect(blr.country).toBe("India");
+    expect(blr.city).toBe("Bengaluru");
+    expect(blr.remoteScope).toBe("INDIA_REMOTE");
+
+    const usOnly = classifyJobLocation("USA Only", true);
+    expect(usOnly.country).toBe("USA");
+    expect(usOnly.remoteScope).toBe("COUNTRY_RESTRICTED");
+
+    const anywhere = classifyJobLocation("Remote - Worldwide", true);
+    expect(anywhere.country).toBe("Worldwide");
+    expect(anywhere.remoteScope).toBe("WORLDWIDE");
+  });
+
+  it("never invents publication dates when missing or invalid", () => {
+    expect(parseSafeDate(null)).toBeNull();
+    expect(parseSafeDate("")).toBeNull();
+    expect(parseSafeDate("not-a-date")).toBeNull();
+    expect(parseSafeDate("2026-12-01T00:00:00Z")?.toISOString()).toBe("2026-12-01T00:00:00.000Z");
+  });
+
+  it("infers job categories, filters non-tech sales roles, and matches experience buckets", () => {
+    expect(inferJobCategory("Senior Backend Engineer", "PostgreSQL APIs")).toBe("BACKEND");
+    expect(inferJobCategory("AI/ML Research Intern", "", "INTERNSHIP")).toBe("INTERNSHIPS");
+    expect(isUnrelatedNonTechRole("Enterprise Account Executive")).toBe(true);
+    expect(isUnrelatedNonTechRole("Full Stack Software Engineer")).toBe(false);
+
+    expect(
+      matchesExperienceBucket(
+        {
+          title: "Graduate Software Engineer",
+          description: "0-1 years experience for freshers",
+          experienceLevel: "ENTRY",
+          employmentType: "GRADUATE",
+        },
+        "FRESHER"
+      )
+    ).toBe(true);
   });
 });

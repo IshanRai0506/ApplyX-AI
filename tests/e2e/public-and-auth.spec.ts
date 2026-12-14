@@ -53,6 +53,44 @@ test.describe("ApplyX AI Public Marketing, SEO & Auth Protection", () => {
     expect(authCalls).toBeLessThanOrEqual(1);
   });
 
+  test("rapidly clicking register submit under slow network sends only one signup request", async ({ page }) => {
+    let signupCalls = 0;
+    await page.route("**/auth/v1/signup**", async (route) => {
+      signupCalls++;
+      await new Promise((r) => setTimeout(r, 450));
+      await route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "user_already_exists", msg: "User already registered" }),
+      });
+    });
+
+    await page.goto("/register");
+    await page.getByLabel("Full Name").fill("Alex Morgan");
+    await page.getByLabel("Email").fill("existing@example.com");
+    await page.getByLabel("Password (min 8 characters)").fill("password123");
+
+    const submitBtn = page.getByRole("button", { name: "Create Account" });
+    await submitBtn.dblclick();
+    await expect(page.getByRole("alert")).toBeVisible();
+    expect(signupCalls).toBeLessThanOrEqual(1);
+  });
+
+  test("reopening root page and opening multiple tabs preserves unauthenticated CTA and auth redirects", async ({ context }) => {
+    const page1 = await context.newPage();
+    const page2 = await context.newPage();
+
+    await page1.goto("/");
+    await expect(page1.getByRole("link", { name: "Log In" }).first()).toBeVisible();
+    await expect(page1.getByRole("link", { name: "Get Started Free" }).first()).toBeVisible();
+
+    await page2.goto("/dashboard/jobs");
+    await expect(page2).toHaveURL(/\/login\?next=%2Fdashboard%2Fjobs/);
+
+    await page1.close();
+    await page2.close();
+  });
+
   test("protected dashboard and onboarding routes redirect unauthenticated users to /login", async ({ page }) => {
     for (const protectedPath of [
       "/dashboard",

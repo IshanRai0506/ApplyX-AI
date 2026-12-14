@@ -4,6 +4,13 @@ import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { createJobSchema, jobFilterSchema } from "@/lib/validations/job";
 import { buildJobSearchWhere, getFreshnessCutoff } from "@/lib/jobs/search";
+import {
+  classifyJobLocation,
+  INDIA_CITIES,
+  inferJobCategory,
+  isUnrelatedNonTechRole,
+  matchesExperienceBucket,
+} from "@/lib/jobs/location-and-category";
 import { detectAtsPlatform } from "@/services/applications/readiness";
 
 export async function GET(request: NextRequest) {
@@ -25,11 +32,16 @@ export async function GET(request: NextRequest) {
     q,
     company,
     country,
+    city,
     location,
     source,
     workMode,
+    remoteScope,
     employmentType,
     experienceLevel,
+    experienceBucket,
+    category,
+    techOnly,
     skill,
     freshness,
     sort,
@@ -55,11 +67,36 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  if (country && country.toLowerCase() === "india") {
+    andConditions.push({
+      OR: [
+        { country: { contains: "India", mode: "insensitive" } },
+        ...INDIA_CITIES.map((c) => ({ location: { contains: c, mode: "insensitive" as const } })),
+        ...INDIA_CITIES.map((c) => ({ city: { contains: c, mode: "insensitive" as const } })),
+      ],
+    });
+  } else if (country && country.toLowerCase() !== "all") {
+    andConditions.push({
+      OR: [
+        { country: { contains: country, mode: "insensitive" } },
+        { location: { contains: country, mode: "insensitive" } },
+      ],
+    });
+  }
+
+  if (city) {
+    andConditions.push({
+      OR: [
+        { city: { contains: city, mode: "insensitive" } },
+        { location: { contains: city, mode: "insensitive" } },
+      ],
+    });
+  }
+
   const where: Prisma.JobWhereInput = {
     isExpired: false,
     AND: andConditions,
     ...(company ? { company: { contains: company, mode: "insensitive" } } : {}),
-    ...(country ? { country: { contains: country, mode: "insensitive" } } : {}),
     ...(location ? { location: { contains: location, mode: "insensitive" } } : {}),
     ...(source ? { source } : {}),
     ...(workMode ? { workMode } : {}),
@@ -81,13 +118,15 @@ export async function GET(request: NextRequest) {
 
   const skip = (page - 1) * limit;
 
+  const needsInMemoryFilter = Boolean(category || experienceBucket || remoteScope || techOnly);
+
   const data = await withUserDb(auth.user.id, async (tx) => {
-    const [jobs, total, savedIds, matches] = await Promise.all([
+    const [jobs, total, savedIds, matches, profile] = await Promise.all([
       tx.job.findMany({
         where,
         orderBy,
-        skip,
-        take: limit,
+        skip: needsInMemoryFilter ? 0 : skip,
+        take: needsInMemoryFilter ? 150 : limit,
       }),
       tx.job.count({ where }),
       tx.savedJob.findMany({
@@ -98,9 +137,16 @@ export async function GET(request: NextRequest) {
         where: { userId: auth.user.id },
         select: { jobId: true, overallScore: true },
       }),
+      tx.profile.findUnique({
+        where: { userId: auth.user.id },
+        select: {
+          location: true,
+          preferences: { select: { countries: true, cities: true } },
+        },
+      }),
     ]);
 
-    return { jobs, total, savedIds, matches };
+    return { jobs, total, savedIds, matches, profile };
   });
 
   const savedSet = new Set(data.savedIds.map((s) => s.jobId));
@@ -118,17 +164,39 @@ export async function GET(request: NextRequest) {
     return { ageCategory: "OLDER" as const, tier: 2 };
   };
 
-  const enriched = data.jobs.map((j) => {
+  let enriched = data.jobs.map((j) => {
     const recency = getRecencyInfo(j.postedAt);
+    const locInfo = classifyJobLocation(j.location || j.country, j.workMode === "REMOTE");
+    const inferredCategory = inferJobCategory(j.title, j.description, j.employmentType);
     return {
       ...j,
       isSaved: savedSet.has(j.id),
       matchScore: matchMap.get(j.id) ?? null,
       ageCategory: recency.ageCategory,
       recencyTier: recency.tier,
+      remoteScope: locInfo.remoteScope,
+      category: inferredCategory,
       lastVerifiedAt: j.lastVerifiedAt ?? j.updatedAt,
     };
   });
+
+  if (category) {
+    enriched = enriched.filter((j) => j.category === category);
+  }
+  if (experienceBucket) {
+    enriched = enriched.filter((j) => matchesExperienceBucket(j, experienceBucket));
+  }
+  if (remoteScope) {
+    enriched = enriched.filter((j) => j.remoteScope === remoteScope);
+  }
+  if (techOnly) {
+    enriched = enriched.filter((j) => !isUnrelatedNonTechRole(j.title));
+  }
+
+  const effectiveTotal = needsInMemoryFilter ? enriched.length : data.total;
+  if (needsInMemoryFilter) {
+    enriched = enriched.slice(skip, skip + limit);
+  }
 
   if (sort === "best_match") {
     enriched.sort((a, b) => {
@@ -137,13 +205,23 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  const defaultCountry =
+    data.profile?.preferences?.countries?.[0] ||
+    (data.profile?.location && /india/i.test(data.profile.location) ? "India" : null) ||
+    "India";
+  const defaultCity = data.profile?.preferences?.cities?.[0] || "";
+
   return NextResponse.json({
     jobs: enriched,
+    marketDefaults: {
+      country: defaultCountry,
+      city: defaultCity,
+    },
     pagination: {
       page,
       limit,
-      total: data.total,
-      totalPages: Math.max(1, Math.ceil(data.total / limit)),
+      total: effectiveTotal,
+      totalPages: Math.max(1, Math.ceil(effectiveTotal / limit)),
     },
   });
 }

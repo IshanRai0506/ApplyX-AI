@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   ArrowRight,
   BarChart3,
@@ -96,10 +98,27 @@ const HOW_IT_WORKS_STEPS = [
   },
 ];
 
-export default function HomePage() {
+export default async function HomePage() {
+  let isAuthenticated = false;
+  try {
+    const cookieStore = await cookies();
+    const hasAuthCookie = cookieStore.getAll().some((c) => c.name.startsWith("sb-"));
+    if (hasAuthCookie) {
+      const supabase = await createSupabaseServerClient();
+      if (supabase) {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        isAuthenticated = Boolean(user);
+      }
+    }
+  } catch {
+    isAuthenticated = false;
+  }
+
   return (
     <div className="flex min-h-screen flex-col">
-      <Navbar />
+      <Navbar initialAuthenticated={isAuthenticated} />
 
       <main className="flex-1">
         {/* Hero Section */}
@@ -121,11 +140,19 @@ export default function HomePage() {
                 Built for factual accuracy and user-approved submissions.
               </p>
               <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-                <Button size="lg" asChild>
-                  <Link href="/register">
-                    Get Started Free <ArrowRight className="h-4 w-4" />
-                  </Link>
-                </Button>
+                {isAuthenticated ? (
+                  <Button size="lg" asChild>
+                    <Link href="/dashboard">
+                      Dashboard <ArrowRight className="h-4 w-4" />
+                    </Link>
+                  </Button>
+                ) : (
+                  <Button size="lg" asChild>
+                    <Link href="/register">
+                      Get Started Free <ArrowRight className="h-4 w-4" />
+                    </Link>
+                  </Button>
+                )}
                 <Button size="lg" variant="outline" asChild>
                   <Link href="/features">Explore Features</Link>
                 </Button>

@@ -4,6 +4,7 @@ import type { TailoredResumeContent } from "@/lib/validations/ai";
 
 export type ResumeTemplateId =
   | "ats-minimal"
+  | "professional"
   | "modern-professional"
   | "software-engineer"
   | "graduate-fresher";

@@ -1,3 +1,4 @@
+import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
 import { isSafeHttpUrl } from "@/lib/utils";
 import { detectAtsPlatform } from "@/services/applications/readiness";
 import {
@@ -43,13 +44,14 @@ export const arbeitnowAdapter: JobSourceAdapter = {
         .map((j) => {
           const cleanDesc = stripHtml(j.description || j.title);
           const skills = (j.tags ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 20);
+          const locInfo = classifyJobLocation(j.location, j.remote);
           const ats = detectAtsPlatform(j.url);
 
           return {
             title: j.title.trim(),
             company: j.company_name.trim(),
-            country: j.location?.split(",").pop()?.trim() || null,
-            city: j.location?.split(",")[0]?.trim() || null,
+            country: locInfo.country,
+            city: locInfo.city,
             location: j.location || (j.remote ? "Remote" : null),
             workMode: j.remote ? "REMOTE" : "ONSITE",
             employmentType: inferEmploymentType(j.job_types?.join(" "), j.title),
@@ -62,7 +64,7 @@ export const arbeitnowAdapter: JobSourceAdapter = {
             preferredSkills: [],
             skills,
             description: cleanDesc.slice(0, 15000),
-            postedAt: j.created_at ? new Date(j.created_at * 1000) : new Date(),
+            postedAt: j.created_at ? parseSafeDate(j.created_at * 1000) : null,
             expiresAt: null,
             applicationUrl: j.url,
             atsPlatform: ats.platform,
