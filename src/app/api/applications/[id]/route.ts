@@ -67,10 +67,16 @@ export async function PATCH(
     if (!existing) return { notFound: true as const };
 
     if (parsed.data.status && parsed.data.status !== existing.status) {
+      if (parsed.data.status === "SUBMITTED" && !existing.userConfirmed) {
+        return {
+          invalidTransition:
+            "Use POST /api/applications/[id]/confirm with explicit user confirmation to mark an application Submitted.",
+        };
+      }
       const check = validateStatusTransition({
         from: existing.status,
         to: parsed.data.status,
-        userConfirmed: parsed.data.userConfirmed ?? existing.userConfirmed,
+        userConfirmed: existing.userConfirmed,
       });
       if (!check.valid) {
         return { invalidTransition: check.error };

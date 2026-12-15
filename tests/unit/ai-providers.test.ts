@@ -84,7 +84,7 @@ describe("Multi-provider AI abstraction", () => {
   });
 
   it("uses Gemini when configured and returns provider metadata", async () => {
-    mockEnv.GEMINI_API_KEY = "AIzaTestKey123456";
+    mockEnv.GEMINI_API_KEY = "gemini-fake-test-key-000";
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -110,8 +110,8 @@ describe("Multi-provider AI abstraction", () => {
   });
 
   it("falls back from Gemini 401/429/malformed JSON/timeout to Groq", async () => {
-    mockEnv.GEMINI_API_KEY = "AIzaTestKey123456";
-    mockEnv.GROQ_API_KEY = "gsk_TestKey123456";
+    mockEnv.GEMINI_API_KEY = "gemini-fake-test-key-000";
+    mockEnv.GROQ_API_KEY = "groq-fake-test-key-000";
 
     const fetchMock = vi
       .fn()
@@ -188,7 +188,7 @@ describe("Multi-provider AI abstraction", () => {
   });
 
   it("throws AiServiceError with QUOTA_EXHAUSTED vs RATE_LIMIT classification", async () => {
-    mockEnv.GEMINI_API_KEY = "AIzaTestKey123456";
+    mockEnv.GEMINI_API_KEY = "gemini-fake-test-key-000";
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
       status: 429,
@@ -213,7 +213,7 @@ describe("Multi-provider AI abstraction", () => {
   });
 
   it("enforces configurable per-user daily AI request and token limits", async () => {
-    mockEnv.GEMINI_API_KEY = "AIzaTestKey123456";
+    mockEnv.GEMINI_API_KEY = "gemini-fake-test-key-000";
     mockEnv.AI_DAILY_REQUEST_LIMIT = 10;
     mockAggregateUsage = { _count: { _all: 10 }, _sum: { totalTokens: 5000 } };
 
@@ -236,7 +236,7 @@ describe("Multi-provider AI abstraction", () => {
     expect(unconfigured.ok).toBe(false);
     expect(unconfigured.errorCategory).toBe("NOT_CONFIGURED");
 
-    mockEnv.GEMINI_API_KEY = "AIzaTestKey123456";
+    mockEnv.GEMINI_API_KEY = "gemini-fake-test-key-000";
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({

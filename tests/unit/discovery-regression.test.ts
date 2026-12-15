@@ -125,6 +125,8 @@ describe("Extension manifest & security boundaries", () => {
       "https://jobs.lever.co/*",
       "https://jobs.ashbyhq.com/*",
       "https://apply.workable.com/*",
+      "https://apply-x-ai.vercel.app/*",
+      "http://localhost:3000/*",
     ]);
   });
 });

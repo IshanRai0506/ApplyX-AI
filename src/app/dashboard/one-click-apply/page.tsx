@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { isSafeHttpUrl } from "@/lib/utils";
 import {
   AlertTriangle,
@@ -52,6 +53,13 @@ interface PreparedPack {
     platform: string;
     autofillStrategy: string;
   };
+  provider?: string;
+  isFallback?: boolean;
+  recommendedResume?: {
+    id: string | null;
+    title: string;
+    reason: string;
+  };
   aiNotice: string | null;
   copyReadyDetails: Record<string, string>;
 }
@@ -62,7 +70,10 @@ function OneClickApplyContent() {
   const { toast } = useToast();
 
   const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const [resumes, setResumes] = useState<Array<{ id: string; title: string; isMaster: boolean }>>([]);
   const [selectedJobId, setSelectedJobId] = useState(initialJobId);
+  const [selectedResumeId, setSelectedResumeId] = useState("");
+  const [tailorResume, setTailorResume] = useState(true);
   const [templateId, setTemplateId] = useState("ats-minimal");
   const [preparing, setPreparing] = useState(false);
   const [prepProgress, setPrepProgress] = useState(0);
@@ -84,7 +95,17 @@ function OneClickApplyContent() {
         }
       })
       .catch(() => {});
-  }, [selectedJobId]);
+
+    fetch("/api/resumes")
+      .then((r) => r.json())
+      .then((d) => {
+        const list = d.resumes ?? [];
+        setResumes(list);
+        const master = list.find((r: { isMaster: boolean }) => r.isMaster);
+        if (master && !selectedResumeId) setSelectedResumeId(master.id);
+      })
+      .catch(() => {});
+  }, [selectedJobId, selectedResumeId]);
 
   const handlePrepare = async (allowDuplicate = false) => {
     if (!selectedJobId) return;
@@ -102,7 +123,9 @@ function OneClickApplyContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           jobId: selectedJobId,
+          resumeId: selectedResumeId || undefined,
           includeCoverLetter: true,
+          tailorResume,
           templateId,
           allowDuplicate,
         }),
@@ -205,10 +228,12 @@ function OneClickApplyContent() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">One-Click Apply</h1>
         <p className="text-sm text-muted-foreground">
-          Prepare a complete, verified application pack in seconds—then review, apply on the
-          official site, and confirm submission honestly.
+          Prepare a complete, verified application pack in seconds—then review, autofill with the
+          ApplyX Chrome Extension on supported portals, and confirm submission honestly.
         </p>
       </div>
+
+      <AiConsentBanner />
 
       {/* Job Selection & Trigger */}
       <Card>
@@ -219,7 +244,7 @@ function OneClickApplyContent() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Select
               value={selectedJobId}
               onChange={(e) => setSelectedJobId(e.target.value)}
@@ -235,10 +260,22 @@ function OneClickApplyContent() {
               }
             />
             <Select
+              value={selectedResumeId}
+              onChange={(e) => setSelectedResumeId(e.target.value)}
+              options={[
+                { value: "", label: "Auto-recommend best resume" },
+                ...resumes.map((r) => ({
+                  value: r.id,
+                  label: `${r.title}${r.isMaster ? " (Default)" : ""}`,
+                })),
+              ]}
+            />
+            <Select
               value={templateId}
               onChange={(e) => setTemplateId(e.target.value)}
               options={[
                 { value: "ats-minimal", label: "Resume: ATS Minimal" },
+                { value: "professional", label: "Resume: Professional" },
                 { value: "modern-professional", label: "Resume: Modern Professional" },
                 { value: "software-engineer", label: "Resume: Software Engineer" },
                 { value: "graduate-fresher", label: "Resume: Graduate / Fresher" },
@@ -249,6 +286,14 @@ function OneClickApplyContent() {
               {preparing ? "Preparing Pack..." : "APPLY NOW (Prepare Pack)"}
             </Button>
           </div>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={tailorResume}
+              onChange={(e) => setTailorResume(e.target.checked)}
+            />
+            <span>Tailor resume &amp; cover letter to this job using Gemini (when consented)</span>
+          </label>
 
           {preparing && (
             <div className="space-y-1.5">
@@ -298,10 +343,22 @@ function OneClickApplyContent() {
                   <CardDescription>
                     ATS Strategy: {pack.atsInfo.platform} ({pack.atsInfo.autofillStrategy})
                   </CardDescription>
+                  {pack.recommendedResume && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Resume Selection: {pack.recommendedResume.reason}
+                    </p>
+                  )}
                 </div>
-                <Badge variant={pack.application.userConfirmed ? "success" : "default"}>
-                  Status: {pack.application.status}
-                </Badge>
+                <div className="flex flex-wrap items-center gap-2">
+                  {pack.provider && (
+                    <Badge variant={pack.isFallback ? "warning" : "success"}>
+                      AI: {pack.provider.toUpperCase()}
+                    </Badge>
+                  )}
+                  <Badge variant={pack.application.userConfirmed ? "success" : "default"}>
+                    Status: {pack.application.status}
+                  </Badge>
+                </div>
               </div>
             </CardHeader>
             <CardContent className="space-y-6">

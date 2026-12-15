@@ -589,7 +589,7 @@ export default function JobsPage() {
                 <div className="flex flex-wrap gap-2 pt-2">
                   <Button size="sm" asChild>
                     <Link href={`/dashboard/one-click-apply?jobId=${job.id}`}>
-                      <Zap className="h-3.5 w-3.5" /> Apply Now
+                      <Zap className="h-3.5 w-3.5" /> Apply with ApplyX
                     </Link>
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => setSelectedJob(job)}>
