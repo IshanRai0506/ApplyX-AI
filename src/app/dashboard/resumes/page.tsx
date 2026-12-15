@@ -16,6 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { formatDateShort } from "@/lib/utils";
 import { CheckCircle2, Download, Eye, FileUp, Pencil, RefreshCw, Star, Trash2 } from "lucide-react";
 
@@ -263,13 +264,10 @@ export default function ResumesPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">My Resumes</h1>
-        <p className="text-sm text-muted-foreground">
-          Upload PDF or DOCX resumes to private storage, review extracted fields, and verify them
-          before saving to your profile.
-        </p>
-      </div>
+      <PageHeader
+        title="Resume Library"
+        description="Upload PDF or DOCX resumes to private storage, review extracted fields, and verify them before saving to your profile."
+      />
 
       <AiConsentBanner />
 

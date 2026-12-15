@@ -6,6 +6,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { formatDateShort } from "@/lib/utils";
 import {
   ArrowRight,
@@ -13,9 +15,11 @@ import {
   CalendarClock,
   CheckCircle2,
   FileText,
+  FolderOpen,
   Globe,
   Sparkles,
   Target,
+  UserCheck,
   Zap,
 } from "lucide-react";
 
@@ -197,31 +201,29 @@ export default async function DashboardOverviewPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Welcome{profileData?.fullName ? `, ${profileData.fullName}` : ""}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Your centralized worldwide AI job search and One-Click Apply workspace.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" asChild>
-            <Link href="/dashboard/jobs">
-              <Globe className="h-4 w-4" /> Discover Jobs
-            </Link>
-          </Button>
-          <Button variant="outline" asChild>
-            <Link href="/dashboard/resumes">Upload Resume</Link>
-          </Button>
-          <Button asChild>
-            <Link href="/dashboard/one-click-apply">
-              <Zap className="h-4 w-4" /> One-Click Apply
-            </Link>
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title={`Welcome${profileData?.fullName ? `, ${profileData.fullName}` : ""}`}
+        description="Your centralized India-first & worldwide AI job discovery and One-Click Apply workspace."
+        actions={
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/resumes">
+                <FolderOpen className="h-4 w-4" /> Resumes ({profileData?.resumes.length ?? 0})
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/jobs">
+                <Globe className="h-4 w-4" /> Discover Jobs
+              </Link>
+            </Button>
+            <Button size="sm" asChild>
+              <Link href="/dashboard/one-click-apply">
+                <Zap className="h-4 w-4" /> One-Click Apply
+              </Link>
+            </Button>
+          </>
+        }
+      />
 
       {dbErrorMessage && (
         <div
@@ -232,117 +234,192 @@ export default async function DashboardOverviewPage() {
         </div>
       )}
 
-      {/* Top KPI Cards */}
+      {/* Top KPI Strip */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Profile Completion</CardDescription>
-            <CardTitle className="text-2xl">{completionPct}%</CardTitle>
+          <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
+            <div>
+              <CardDescription>Profile Completion</CardDescription>
+              <CardTitle className="mt-1 text-2xl font-semibold tabular-nums">{completionPct}%</CardTitle>
+            </div>
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <UserCheck className="h-4 w-4" />
+            </span>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-2.5">
             <Progress value={completionPct} />
             <Link
               href="/dashboard/profile"
-              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
             >
-              Complete profile <ArrowRight className="h-3 w-3" />
+              {completionPct < 100 ? "Complete profile" : "Review profile"} <ArrowRight className="h-3 w-3" />
             </Link>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Discovered Jobs (Today: +{jobsTodayCount})</CardDescription>
-            <CardTitle className="text-2xl">{publicJobsCount}</CardTitle>
+          <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
+            <div>
+              <CardDescription>Discovered Jobs</CardDescription>
+              <CardTitle className="mt-1 text-2xl font-semibold tabular-nums">{publicJobsCount}</CardTitle>
+            </div>
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
+              <Globe className="h-4 w-4" />
+            </span>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
+          <CardContent className="space-y-1.5 text-xs text-muted-foreground">
             <p>
-              {latestDiscovery
-                ? `Last run: ${latestDiscovery.status} (+${latestDiscovery.newJobs} new)`
-                : "Daily discovery scheduled (06:00 UTC)"}
+              +{jobsTodayCount} added today
+              {latestDiscovery ? ` • ${latestDiscovery.status}` : ""}
             </p>
             <Link
               href="/dashboard/jobs"
-              className="mt-1 inline-flex items-center gap-1 font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
             >
-              Explore feed <ArrowRight className="h-3 w-3" />
+              Explore job feed <ArrowRight className="h-3 w-3" />
             </Link>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>High-Match Jobs (Avg: {avgMatchScore}%)</CardDescription>
-            <CardTitle className="text-2xl">{highMatchCount}</CardTitle>
+          <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
+            <div>
+              <CardDescription>High-Match Roles</CardDescription>
+              <CardTitle className="mt-1 text-2xl font-semibold tabular-nums">{highMatchCount}</CardTitle>
+            </div>
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <Target className="h-4 w-4" />
+            </span>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            <p>Saved jobs: {savedJobsCount}</p>
+          <CardContent className="space-y-1.5 text-xs text-muted-foreground">
+            <p>Avg match {avgMatchScore}% • Saved: {savedJobsCount}</p>
             <Link
               href="/dashboard/matches"
-              className="mt-1 inline-flex items-center gap-1 font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
             >
-              View Match Reports <ArrowRight className="h-3 w-3" />
+              View career insights <ArrowRight className="h-3 w-3" />
             </Link>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Submitted / Prepared Apps</CardDescription>
-            <CardTitle className="text-2xl">
-              {submittedAppsCount} / {applications.length}
-            </CardTitle>
+          <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
+            <div>
+              <CardDescription>Submitted / Active Apps</CardDescription>
+              <CardTitle className="mt-1 text-2xl font-semibold tabular-nums">
+                {submittedAppsCount} <span className="text-sm font-normal text-muted-foreground">/ {applications.length}</span>
+              </CardTitle>
+            </div>
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400">
+              <Briefcase className="h-4 w-4" />
+            </span>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
+          <CardContent className="space-y-1.5 text-xs text-muted-foreground">
             <p>
               Interviews: {interviewsCount} • Follow-ups: {reminders.length}
             </p>
             <Link
               href="/dashboard/tracker"
-              className="mt-1 inline-flex items-center gap-1 font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
             >
-              Open Tracker <ArrowRight className="h-3 w-3" />
+              Open application tracker <ArrowRight className="h-3 w-3" />
             </Link>
           </CardContent>
         </Card>
       </div>
 
-      {/* Main Grid */}
+      {/* Main Workspace Grid */}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Target className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <Target className="h-4 w-4 text-primary" />
                 <CardTitle>Recommended Jobs</CardTitle>
               </div>
               <Button variant="ghost" size="sm" asChild>
-                <Link href="/dashboard/jobs">Discover Jobs</Link>
+                <Link href="/dashboard/jobs">Browse All</Link>
               </Button>
             </div>
+            <CardDescription>Roles matched against your verified profile and skills</CardDescription>
           </CardHeader>
           <CardContent>
             {matches.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                No job matches calculated yet. Run Worldwide Discovery or analyze a job description
-                to see explainable compatibility scores.
-              </div>
+              <EmptyState
+                icon={<Target className="h-5 w-5" />}
+                title="No job matches calculated yet"
+                description="Explore discovered roles or analyze a job description to see explainable match scores."
+                action={
+                  <Button size="sm" variant="outline" asChild>
+                    <Link href="/dashboard/jobs">Discover Jobs</Link>
+                  </Button>
+                }
+              />
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {matches.map((m) => (
-                  <div
+                  <Link
                     key={m.id}
-                    className="flex items-center justify-between rounded-lg border border-border p-3"
+                    href={`/dashboard/one-click-apply?jobId=${encodeURIComponent(m.job.id)}`}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border p-3 transition-colors hover:border-primary/40 hover:bg-muted/40"
                   >
-                    <div>
-                      <p className="text-sm font-medium">{m.job.title}</p>
-                      <p className="text-xs text-muted-foreground">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-foreground">{m.job.title}</p>
+                      <p className="truncate text-xs text-muted-foreground">
                         {m.job.company}
                         {m.job.location ? ` • ${m.job.location}` : ""}
                       </p>
                     </div>
-                    <Badge variant={m.overallScore >= 75 ? "success" : "default"}>
+                    <Badge variant={m.overallScore >= 75 ? "success" : "default"} className="shrink-0">
                       {m.overallScore}% Match
+                    </Badge>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Briefcase className="h-4 w-4 text-primary" />
+                <CardTitle>Recent Applications</CardTitle>
+              </div>
+              <Button variant="ghost" size="sm" asChild>
+                <Link href="/dashboard/tracker">View Tracker</Link>
+              </Button>
+            </div>
+            <CardDescription>Latest prepared and submitted applications</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {applications.length === 0 ? (
+              <EmptyState
+                icon={<Zap className="h-5 w-5" />}
+                title="No applications yet"
+                description="Select a job and use One-Click Apply to prepare a tailored application pack."
+                action={
+                  <Button size="sm" asChild>
+                    <Link href="/dashboard/one-click-apply">Start One-Click Apply</Link>
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {applications.map((app) => (
+                  <div
+                    key={app.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border p-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-foreground">{app.jobTitle}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {app.company} • Updated {formatDateShort(app.updatedAt)}
+                      </p>
+                    </div>
+                    <Badge variant="outline" className="shrink-0">
+                      {app.status.replace(/_/g, " ")}
                     </Badge>
                   </div>
                 ))}
@@ -352,66 +429,36 @@ export default async function DashboardOverviewPage() {
         </Card>
 
         <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Briefcase className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                <CardTitle>Recent Applications</CardTitle>
+                <CalendarClock className="h-4 w-4 text-primary" />
+                <CardTitle>Upcoming Follow-ups</CardTitle>
               </div>
               <Button variant="ghost" size="sm" asChild>
-                <Link href="/dashboard/tracker">View All</Link>
+                <Link href="/dashboard/tracker">Manage</Link>
               </Button>
             </div>
           </CardHeader>
           <CardContent>
-            {applications.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                No applications yet. Use One-Click Apply to prepare your first tailored application
-                pack.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {applications.map((app) => (
-                  <div
-                    key={app.id}
-                    className="flex items-center justify-between rounded-lg border border-border p-3"
-                  >
-                    <div>
-                      <p className="text-sm font-medium">{app.jobTitle}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {app.company} • Updated {formatDateShort(app.updatedAt)}
-                      </p>
-                    </div>
-                    <Badge variant="outline">{app.status}</Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <CalendarClock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-              <CardTitle>Upcoming Reminders</CardTitle>
-            </div>
-          </CardHeader>
-          <CardContent>
             {reminders.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No pending reminders.</p>
+              <EmptyState
+                icon={<CalendarClock className="h-5 w-5" />}
+                title="No pending reminders"
+                description="Follow-up dates added to applications will appear here."
+              />
             ) : (
               <ul className="space-y-2 text-sm">
                 {reminders.map((r) => (
                   <li
                     key={r.id}
-                    className="flex items-center justify-between rounded-lg border border-border p-2.5"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border p-2.5"
                   >
-                    <span className="flex items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4 text-muted-foreground" />
-                      {r.title}
+                    <span className="flex min-w-0 items-center gap-2 truncate">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{r.title}</span>
                     </span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="shrink-0 text-xs text-muted-foreground">
                       {formatDateShort(r.dueAt)}
                     </span>
                   </li>
@@ -422,27 +469,33 @@ export default async function DashboardOverviewPage() {
         </Card>
 
         <Card>
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-              <CardTitle>Recent AI Activity</CardTitle>
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-primary" />
+                <CardTitle>Recent AI Activity</CardTitle>
+              </div>
+              <Button variant="ghost" size="sm" asChild>
+                <Link href="/dashboard/settings">AI Settings</Link>
+              </Button>
             </div>
           </CardHeader>
           <CardContent>
             {aiLogs.length === 0 ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <FileText className="h-4 w-4" />
-                <span>No AI activity logged yet.</span>
-              </div>
+              <EmptyState
+                icon={<FileText className="h-5 w-5" />}
+                title="No AI activity logged yet"
+                description="Resume tailoring, cover letters, and interview prep requests are tracked here."
+              />
             ) : (
               <ul className="space-y-2 text-sm">
                 {aiLogs.map((log) => (
                   <li
                     key={log.id}
-                    className="flex items-center justify-between rounded-lg border border-border p-2.5"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border p-2.5"
                   >
-                    <span className="font-mono text-xs">{log.service}</span>
-                    <div className="flex items-center gap-2">
+                    <span className="truncate font-mono text-xs">{log.service}</span>
+                    <div className="flex shrink-0 items-center gap-2">
                       <Badge variant={log.status === "SUCCESS" ? "success" : "destructive"}>
                         {log.status}
                       </Badge>

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -15,6 +16,9 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { useToast } from "@/components/ui/toast";
 import {
   INDIA_CITIES,
@@ -90,8 +94,29 @@ interface DiscoveryStatus {
 }
 
 export default function JobsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-16 w-full" />
+          <div className="grid gap-4 md:grid-cols-2">
+            <Skeleton className="h-44 w-full" />
+            <Skeleton className="h-44 w-full" />
+          </div>
+        </div>
+      }
+    >
+      <JobsPageContent />
+    </Suspense>
+  );
+}
+
+function JobsPageContent() {
   const { toast } = useToast();
+  const searchParams = useSearchParams();
+  const initialSaved = searchParams.get("saved") === "true";
   const [jobs, setJobs] = useState<JobItem[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(true);
   const [discovery, setDiscovery] = useState<DiscoveryStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -104,12 +129,18 @@ export default function JobsPage() {
   const [employmentType, setEmploymentType] = useState("");
   const [freshness, setFreshness] = useState("all");
   const [techOnly, setTechOnly] = useState(true);
+  const [savedOnly, setSavedOnly] = useState(initialSaved);
   const [sort, setSort] = useState("best_match");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [showAdd, setShowAdd] = useState(false);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const discoveryAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setSavedOnly(searchParams.get("saved") === "true");
+    setPage(1);
+  }, [searchParams]);
 
   const [newTitle, setNewTitle] = useState("");
   const [newCompany, setNewCompany] = useState("");
@@ -119,35 +150,42 @@ export default function JobsPage() {
   const [newDesc, setNewDesc] = useState("");
 
   const loadJobs = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (q.trim()) params.set("q", q.trim());
-    if (country) params.set("country", country);
-    if (city) params.set("city", city);
-    if (category) params.set("category", category);
-    if (experienceBucket) params.set("experienceBucket", experienceBucket);
-    if (workMode) params.set("workMode", workMode);
-    if (employmentType) params.set("employmentType", employmentType);
-    if (freshness && freshness !== "all") params.set("freshness", freshness);
-    if (techOnly) params.set("techOnly", "true");
-    if (sort) params.set("sort", sort);
-    params.set("page", String(page));
-    params.set("limit", "24");
+    setLoadingJobs(true);
+    try {
+      const params = new URLSearchParams();
+      if (q.trim()) params.set("q", q.trim());
+      if (country) params.set("country", country);
+      if (city) params.set("city", city);
+      if (category) params.set("category", category);
+      if (experienceBucket) params.set("experienceBucket", experienceBucket);
+      if (workMode) params.set("workMode", workMode);
+      if (employmentType) params.set("employmentType", employmentType);
+      if (freshness && freshness !== "all") params.set("freshness", freshness);
+      if (techOnly) params.set("techOnly", "true");
+      if (savedOnly) params.set("saved", "true");
+      if (sort) params.set("sort", sort);
+      params.set("page", String(page));
+      params.set("limit", "24");
 
-    const [jobsRes, statusRes] = await Promise.all([
-      fetch(`/api/jobs?${params.toString()}`),
-      fetch("/api/discovery/status"),
-    ]);
+      const [jobsRes, statusRes] = await Promise.all([
+        fetch(`/api/jobs?${params.toString()}`),
+        fetch("/api/discovery/status"),
+      ]);
 
-    if (jobsRes.ok) {
-      const data = await jobsRes.json();
-      setJobs(data.jobs ?? []);
-      setTotalPages(data.pagination?.totalPages ?? 1);
+      if (jobsRes.ok) {
+        const data = await jobsRes.json();
+        const rawJobs: JobItem[] = data.jobs ?? [];
+        setJobs(savedOnly ? rawJobs.filter((j) => j.isSaved) : rawJobs);
+        setTotalPages(data.pagination?.totalPages ?? 1);
+      }
+      if (statusRes.ok) {
+        const sData = await statusRes.json();
+        setDiscovery(sData);
+      }
+    } finally {
+      setLoadingJobs(false);
     }
-    if (statusRes.ok) {
-      const sData = await statusRes.json();
-      setDiscovery(sData);
-    }
-  }, [q, country, city, category, experienceBucket, workMode, employmentType, freshness, techOnly, sort, page]);
+  }, [q, country, city, category, experienceBucket, workMode, employmentType, freshness, techOnly, savedOnly, sort, page]);
 
   useEffect(() => {
     loadJobs();
@@ -261,28 +299,30 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Worldwide Job Discovery</h1>
-          <p className="text-sm text-muted-foreground">
-            Automated daily discovery from permitted global sources plus manual job import.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={refreshing} onClick={handleRefreshDiscovery}>
-            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-            {refreshing ? "Discovering..." : "Refresh Worldwide Jobs"}
-          </Button>
-          {refreshing && (
-            <Button variant="ghost" onClick={handleCancelDiscovery}>
-              Cancel
+      <PageHeader
+        title={savedOnly ? "Saved Jobs" : "Worldwide Job Discovery"}
+        description={
+          savedOnly
+            ? "Bookmarked opportunities ready for matching, tailoring, and One-Click Apply."
+            : "India-first & worldwide discovery from permitted job boards plus manual job import."
+        }
+        actions={
+          <>
+            <Button variant="outline" size="sm" disabled={refreshing} onClick={handleRefreshDiscovery}>
+              <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? "Discovering..." : "Refresh Jobs"}
             </Button>
-          )}
-          <Button onClick={() => setShowAdd((p) => !p)}>
-            <Plus className="h-4 w-4" /> Add / Import Job
-          </Button>
-        </div>
-      </div>
+            {refreshing && (
+              <Button variant="ghost" size="sm" onClick={handleCancelDiscovery}>
+                Cancel
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setShowAdd((p) => !p)}>
+              <Plus className="h-4 w-4" /> Add / Import Job
+            </Button>
+          </>
+        }
+      />
 
       {/* Discovery Status Banner */}
       {discovery && (
@@ -505,7 +545,7 @@ export default function JobsPage() {
                 { value: "closing_soon", label: "Sort: Closing Soon" },
               ]}
             />
-            <label className="flex items-center gap-2 rounded-md border border-border px-3 text-xs text-muted-foreground">
+            <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs text-muted-foreground cursor-pointer">
               <input
                 type="checkbox"
                 checked={techOnly}
@@ -516,6 +556,17 @@ export default function JobsPage() {
               />
               <span>Tech-focused feed</span>
             </label>
+            <Button
+              type="button"
+              variant={savedOnly ? "secondary" : "outline"}
+              onClick={() => {
+                setPage(1);
+                setSavedOnly((prev) => !prev);
+              }}
+            >
+              <Bookmark className={`h-4 w-4 ${savedOnly ? "fill-current" : ""}`} />
+              {savedOnly ? "Saved Only" : "All Jobs"}
+            </Button>
             <Button onClick={loadJobs}>
               <Search className="h-4 w-4" /> Filter Jobs
             </Button>
@@ -524,16 +575,52 @@ export default function JobsPage() {
       </Card>
 
       <div className="grid gap-4 md:grid-cols-2">
-        {jobs.length === 0 ? (
-          <Card className="md:col-span-2">
-            <CardContent className="py-12 text-center text-sm text-muted-foreground">
-              No jobs found yet. Click &ldquo;Refresh Worldwide Jobs&rdquo; above to fetch real
-              global listings, or add a job manually.
-            </CardContent>
-          </Card>
+        {loadingJobs ? (
+          Array.from({ length: 4 }).map((_, idx) => (
+            <Card key={`skeleton-${idx}`}>
+              <CardHeader className="space-y-2">
+                <Skeleton className="h-5 w-2/3" />
+                <Skeleton className="h-3.5 w-1/2" />
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <Skeleton className="h-10 w-full" />
+                <div className="flex gap-2">
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                </div>
+              </CardContent>
+            </Card>
+          ))
+        ) : jobs.length === 0 ? (
+          <div className="md:col-span-2">
+            <EmptyState
+              icon={<Globe className="h-5 w-5" />}
+              title={savedOnly ? "No saved jobs match your filters" : "No jobs found"}
+              description={
+                savedOnly
+                  ? "Bookmark jobs from Worldwide Job Discovery to build your shortlist."
+                  : "Try broadening your filters, refreshing worldwide discovery, or adding a job manually."
+              }
+              action={
+                <>
+                  {savedOnly && (
+                    <Button size="sm" variant="outline" onClick={() => setSavedOnly(false)}>
+                      Show All Jobs
+                    </Button>
+                  )}
+                  <Button size="sm" variant="outline" onClick={handleRefreshDiscovery}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Refresh Jobs
+                  </Button>
+                  <Button size="sm" onClick={() => setShowAdd(true)}>
+                    <Plus className="h-3.5 w-3.5" /> Add Job
+                  </Button>
+                </>
+              }
+            />
+          </div>
         ) : (
           jobs.map((job) => (
-            <Card key={job.id}>
+            <Card key={job.id} className="transition-colors hover:border-primary/40">
               <CardHeader>
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -546,8 +633,9 @@ export default function JobsPage() {
                     </button>
                     <CardDescription>
                       {job.company}
-                      {job.location ? ` • ${job.location}` : ""} • {job.employmentType} •{" "}
-                      {job.source} •{" "}
+                      {job.location ? ` • ${job.location}` : ""} • {job.employmentType}
+                      {job.experienceLevel ? ` • ${job.experienceLevel}` : ""}
+                      {job.salaryRange ? ` • ${job.salaryRange}` : ""} • {job.source} •{" "}
                       {job.postedAt ? `Posted ${formatDateShort(job.postedAt)}` : "Date unknown"}
                       {job.lastVerifiedAt
                         ? ` • Verified ${formatDateShort(job.lastVerifiedAt)}`

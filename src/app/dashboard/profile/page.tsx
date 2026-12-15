@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { useToast } from "@/components/ui/toast";
 import { Plus, Save, Trash2 } from "lucide-react";
 
@@ -205,12 +206,10 @@ export default function ProfilePage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">My Master Candidate Profile</h1>
-        <p className="text-sm text-muted-foreground">
-          Your verified source of truth for AI resume tailoring, cover letters, and One-Click Apply.
-        </p>
-      </div>
+      <PageHeader
+        title="Candidate Profile"
+        description="Your verified source of truth for AI resume tailoring, cover letters, and One-Click Apply."
+      />
 
       <Card>
         <CardHeader>

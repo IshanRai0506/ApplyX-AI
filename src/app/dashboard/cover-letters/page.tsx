@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { Copy, FileText } from "lucide-react";
 
 interface CoverLetterItem {
@@ -89,13 +90,10 @@ export default function CoverLettersPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">AI Cover Letter Generator</h1>
-        <p className="text-sm text-muted-foreground">
-          Generate tailored cover letters grounded in your verified projects, skills, and
-          experience.
-        </p>
-      </div>
+      <PageHeader
+        title="AI Cover Letter Generator"
+        description="Generate tailored cover letters grounded in your verified projects, skills, and experience."
+      />
 
       {fallbackNotice && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">

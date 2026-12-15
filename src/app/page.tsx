@@ -122,22 +122,22 @@ export default async function HomePage() {
 
       <main className="flex-1">
         {/* Hero Section */}
-        <section className="relative overflow-hidden border-b border-border/60 bg-gradient-to-b from-indigo-50/60 via-background to-background py-16 dark:from-indigo-950/25 sm:py-24">
+        <section className="relative overflow-hidden border-b border-border/60 bg-background py-16 sm:py-24">
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-3xl text-center">
-              <Badge variant="accent" className="mb-4 px-3 py-1">
+              <Badge variant="outline" className="mb-4 px-3 py-1 text-xs font-medium text-primary border-primary/30 bg-primary/5">
                 Your AI-Powered Career Copilot
               </Badge>
-              <h1 className="text-4xl font-bold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
+              <h1 className="text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
                 Apply Smarter.{" "}
-                <span className="bg-gradient-to-r from-indigo-600 to-blue-600 bg-clip-text text-transparent dark:from-indigo-400 dark:to-blue-400">
+                <span className="text-primary">
                   Get Hired Faster.
                 </span>
               </h1>
-              <p className="mt-5 text-base text-muted-foreground sm:text-lg">
-                ApplyX AI centralizes your entire job search—from resume parsing and explainable job
-                matching to One-Click Apply preparation, application tracking, and interview prep.
-                Built for factual accuracy and user-approved submissions.
+              <p className="mt-5 text-base leading-relaxed text-muted-foreground sm:text-lg">
+                ApplyX AI centralizes your job search across India and worldwide—from factual resume
+                parsing and explainable job matching to One-Click Apply packs, application tracking,
+                and interview prep.
               </p>
               <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
                 {isAuthenticated ? (
@@ -184,7 +184,7 @@ export default async function HomePage() {
                     ApplyX AI — One-Click Apply Workspace
                   </span>
                 </div>
-                <Badge variant="success">Ready for Review</Badge>
+                <Badge variant="success" className="shrink-0 whitespace-nowrap">Ready for Review</Badge>
               </div>
 
               <div className="mt-4 grid gap-4 md:grid-cols-3">
@@ -200,7 +200,7 @@ export default async function HomePage() {
                       </span>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                      <div className="h-full w-[86%] rounded-full bg-gradient-to-r from-indigo-600 to-blue-600" />
+                      <div className="h-full w-[86%] rounded-full bg-primary" />
                     </div>
                     <p className="text-[11px] text-muted-foreground">
                       Weighted across skills, experience, education &amp; projects
