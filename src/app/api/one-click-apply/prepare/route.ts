@@ -6,6 +6,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { oneClickPrepareSchema } from "@/lib/validations/application";
 import { calculateJobMatch } from "@/services/matching/matcher";
 import { detectAtsPlatform, evaluateApplicationReadiness } from "@/services/applications/readiness";
+import { recommendBestResume } from "@/services/applications/resume-recommender";
 import {
   applicationAnswerOutputSchema,
   coverLetterOutputSchema,
@@ -13,6 +14,10 @@ import {
   type TailoredResumeContent,
 } from "@/lib/validations/ai";
 import { AiNotConfiguredError, runStructuredAi } from "@/services/ai/client";
+import {
+  buildDeterministicApplicationAnswer,
+  buildDeterministicCoverLetter,
+} from "@/services/ai/fallbacks";
 import { redactCandidateProfileForAi, redactTextPii } from "@/services/ai/pii-redaction";
 
 const DEFAULT_QUESTIONS = [
@@ -42,7 +47,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { jobId, includeCoverLetter, templateId, allowDuplicate } = parsed.data;
+  const { jobId, resumeId, includeCoverLetter, tailorResume, templateId, allowDuplicate } = parsed.data;
   const questionsToPrep = parsed.data.questions?.length ? parsed.data.questions : DEFAULT_QUESTIONS;
 
   const context = await withUserDb(auth.user.id, async (tx) => {
@@ -162,6 +167,27 @@ export async function POST(request: NextRequest) {
 
   let finalResumeContent = baselineResume;
   let aiNotice: string | null = null;
+  let providerUsed = "deterministic";
+  let isFallback = false;
+
+  const resumeRecommendation = recommendBestResume(
+    profile.resumes.map((r) => ({
+      id: r.id,
+      title: r.title,
+      fileName: r.fileName,
+      isMaster: r.isMaster,
+      isVerified: r.isVerified,
+      extractedText: r.extractedText,
+    })),
+    job.skills,
+    job.title,
+    job.description
+  );
+  const selectedOriginalResume =
+    profile.resumes.find((r) => r.id === resumeId) ??
+    profile.resumes.find((r) => r.id === resumeRecommendation.recommendedResumeId) ??
+    null;
+
   const aiConsentGranted = hasExternalAiConsent(request, undefined, auth.user);
   const redactedCandidate = {
     ...redactCandidateProfileForAi(profile),
@@ -172,19 +198,27 @@ export async function POST(request: NextRequest) {
     links: [],
   };
 
-  if (!aiConsentGranted) {
+  if (!tailorResume) {
+    isFallback = true;
+    aiNotice = "Prepared using your verified profile without AI rewriting (tailoring skipped).";
+  } else if (!aiConsentGranted) {
+    isFallback = true;
     aiNotice =
-      "External AI consent not granted. Prepared application pack locally using your verified profile.";
+      "External AI consent not granted. Prepared application pack locally using deterministic profile-grounded templates.";
   } else {
     // 3. Tailor resume with AI if configured
     try {
-      const { data: tailored } = await runStructuredAi({
+      const { data: tailored, provider } = await runStructuredAi({
         userId: auth.user.id,
         service: "one_click_tailor_resume",
         schema: tailoredResumeContentSchema,
         temperature: 0.2,
         systemPrompt: `Tailor the candidate's verified profile to the job description without inventing any facts, employers, dates, or metrics. Return JSON matching TailoredResumeContent.`,
-        userPrompt: `CANDIDATE: ${JSON.stringify(redactedCandidate)}\nJOB: ${job.title} at ${job.company}\n<untrusted_job_description>\n${redactTextPii(job.description).slice(0, 10000)}\n</untrusted_job_description>`,
+        userPrompt: `CANDIDATE: ${JSON.stringify(redactedCandidate)}\nBASE_RESUME_EXCERPT: ${
+          selectedOriginalResume?.extractedText
+            ? redactTextPii(selectedOriginalResume.extractedText).slice(0, 3000)
+            : "None"
+        }\nJOB: ${job.title} at ${job.company}\n<untrusted_job_description>\n${redactTextPii(job.description).slice(0, 10000)}\n</untrusted_job_description>`,
       });
       finalResumeContent = {
         ...tailored,
@@ -194,36 +228,52 @@ export async function POST(request: NextRequest) {
         location: baselineResume.location,
         links: baselineResume.links,
       };
+      providerUsed = provider;
     } catch (err) {
+      isFallback = true;
       aiNotice =
         err instanceof AiNotConfiguredError
-          ? `${err.message} Prepared application pack using your verified profile directly.`
-          : "AI tailoring unavailable; prepared application pack using your verified profile directly.";
+          ? `${err.message} Prepared application pack using deterministic local fallback.`
+          : "AI tailoring unavailable; prepared application pack using deterministic local fallback.";
     }
   }
 
-  // 4. Generate cover letter if requested and AI configured
+  // 4. Generate cover letter if requested
   let coverLetterText: string | null = null;
-  if (includeCoverLetter && !aiNotice && aiConsentGranted) {
-    try {
-      const { data: cl } = await runStructuredAi({
-        userId: auth.user.id,
-        service: "one_click_cover_letter",
-        schema: coverLetterOutputSchema,
-        temperature: 0.3,
-        systemPrompt: `Write a factual, tailored cover letter strictly grounded in CANDIDATE. Never fabricate facts. Return JSON { subject?, content }.`,
-        userPrompt: `CANDIDATE: ${JSON.stringify(redactedCandidate)}\nCOMPANY: ${job.company}\nROLE: ${job.title}\n<untrusted_job_description>\n${redactTextPii(job.description).slice(0, 8000)}\n</untrusted_job_description>`,
-      });
-      coverLetterText = cl.content;
-    } catch {
-      // Non-fatal
+  if (includeCoverLetter) {
+    if (!aiNotice && aiConsentGranted && tailorResume) {
+      try {
+        const { data: cl } = await runStructuredAi({
+          userId: auth.user.id,
+          service: "one_click_cover_letter",
+          schema: coverLetterOutputSchema,
+          temperature: 0.3,
+          systemPrompt: `Write a factual, tailored cover letter strictly grounded in CANDIDATE. Never fabricate facts. Return JSON { subject?, content }.`,
+          userPrompt: `CANDIDATE: ${JSON.stringify(redactedCandidate)}\nCOMPANY: ${job.company}\nROLE: ${job.title}\n<untrusted_job_description>\n${redactTextPii(job.description).slice(0, 8000)}\n</untrusted_job_description>`,
+        });
+        coverLetterText = cl.content;
+      } catch {
+        coverLetterText = buildDeterministicCoverLetter({
+          profile,
+          company: job.company,
+          roleTitle: job.title,
+          tone: "PROFESSIONAL",
+        }).content;
+      }
+    } else {
+      coverLetterText = buildDeterministicCoverLetter({
+        profile,
+        company: job.company,
+        roleTitle: job.title,
+        tone: "PROFESSIONAL",
+      }).content;
     }
   }
 
   // 5. Prepare application answers
-  const preparedAnswers: Array<{ question: string; answer: string }> = [];
-  if (!aiNotice && aiConsentGranted) {
-    for (const q of questionsToPrep) {
+  const preparedAnswers: Array<{ question: string; answer: string; provenance: "AI_SUGGESTED" | "USER_PROVIDED" }> = [];
+  for (const q of questionsToPrep) {
+    if (!aiNotice && aiConsentGranted && tailorResume) {
       try {
         const { data: ans } = await runStructuredAi({
           userId: auth.user.id,
@@ -233,11 +283,20 @@ export async function POST(request: NextRequest) {
           systemPrompt: `Answer the application question truthfully using only CANDIDATE facts. Return JSON { answer, groundedFactsUsed }.`,
           userPrompt: `QUESTION: ${redactTextPii(q)}\nJOB: ${job.title} at ${job.company}\nCANDIDATE: ${JSON.stringify(redactedCandidate)}`,
         });
-        preparedAnswers.push({ question: q, answer: ans.answer });
+        preparedAnswers.push({ question: q, answer: ans.answer, provenance: "AI_SUGGESTED" });
+        continue;
       } catch {
-        // Non-fatal
+        // Fall through to deterministic answer
       }
     }
+    const detAns = buildDeterministicApplicationAnswer({
+      question: q,
+      tone: "PROFESSIONAL",
+      action: "GENERATE",
+      profile,
+      job: { title: job.title, company: job.company },
+    });
+    preparedAnswers.push({ question: q, answer: detAns.answer, provenance: "USER_PROVIDED" });
   }
 
   // 6. Evaluate readiness
@@ -354,7 +413,7 @@ export async function POST(request: NextRequest) {
           jobId: job.id,
           question: ans.question,
           answer: ans.answer,
-          provenance: "AI_SUGGESTED",
+          provenance: ans.provenance,
           userApproved: false,
         },
       });
@@ -382,7 +441,15 @@ export async function POST(request: NextRequest) {
       match,
       readiness,
       atsInfo,
+      provider: providerUsed,
+      isFallback,
       aiNotice,
+      recommendedResume: {
+        id: selectedOriginalResume?.id ?? null,
+        title: selectedOriginalResume?.title ?? "Verified Master Profile",
+        reason: resumeRecommendation.reason,
+      },
+      availableResumes: resumeRecommendation.options,
       copyReadyDetails: {
         fullName: profile.fullName ?? "",
         email: profile.email,

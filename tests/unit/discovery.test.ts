@@ -107,6 +107,7 @@ Skills: TypeScript, React, Next.js, PostgreSQL, Docker`;
     expect(isConfiguredSecret("sk-your-openai-api-key")).toBe(false);
     expect(isConfiguredSecret("your-upstash-rest-token")).toBe(false);
     expect(isConfiguredSecret("")).toBe(false);
-    expect(isConfiguredSecret("sk-proj-realKey123456")).toBe(true);
+    expect(isConfiguredSecret("sk-proj-TEST_PLACEHOLDER")).toBe(false);
+    expect(isConfiguredSecret("test-dummy-configured-value")).toBe(true);
   });
 });

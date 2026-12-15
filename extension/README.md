@@ -1,18 +1,18 @@
-# ApplyX AI — Assisted Application Browser Extension
+# ApplyX AI Assisted Application Copilot (Manifest V3)
 
-## Supported Portals
-- Greenhouse (`boards.greenhouse.io`)
-- Lever (`jobs.lever.co`)
-- Ashby (`jobs.ashbyhq.com`)
-- Workable (`apply.workable.com`)
+## Installing the Unpacked Extension in Chrome
 
-## Safety & Privacy Guarantees
-- **Human-in-the-Loop**: Never auto-submits any application. Highlights missing/file-upload fields and displays a review banner.
-- **No Secrets**: Never stores `SUPABASE_SERVICE_ROLE_KEY`, `OPENAI_API_KEY`, or portal passwords.
-- **No Bypassing**: Never bypasses CAPTCHAs, authentication, or anti-bot protections.
+1. Open `chrome://extensions` in Google Chrome.
+2. Enable **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select the `extension/` folder inside `ApplyX-AI`.
+4. Pin **ApplyX AI — Assisted Application Copilot** to your Chrome toolbar.
 
-## Loading in Chrome (Developer Mode)
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select the `extension/` folder.
-3. In ApplyX AI (`/dashboard/one-click-apply`), click **Copy Extension Pack JSON**, open the supported ATS form, click the extension icon, paste the pack, and click **Fill Supported Fields**.
-4. Review all fields, upload your tailored PDF/DOCX resume, submit on the portal, and return to ApplyX AI to confirm submission.
+## How It Works
+
+1. Sign in to ApplyX AI (`https://apply-x-ai.vercel.app` or `http://localhost:3000`).
+2. Prepare an application pack in **Dashboard → One-Click Apply**.
+3. Open a supported ATS job application page (**Greenhouse**, **Lever**, **Ashby**, or **Workable**).
+4. Click the ApplyX AI extension icon, verify your connection, choose your prepared pack/resume, and click **Fill Supported Fields**.
+5. Review all filled fields, manually attach your PDF/DOCX resume when highlighted, and submit the application yourself.
+
+> **Safety Guarantee:** The extension never stores permanent access tokens or service-role keys, never bypasses CAPTCHA/login walls, and never auto-submits applications.

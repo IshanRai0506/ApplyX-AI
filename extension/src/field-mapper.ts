@@ -25,6 +25,8 @@ export interface FormFieldDescriptor {
   placeholder?: string;
   type: string;
   required?: boolean;
+  options?: string[];
+  alreadyFilled?: boolean;
 }
 
 export interface FieldMappingResult {
@@ -32,6 +34,7 @@ export interface FieldMappingResult {
   mappings: Array<{ fieldKey: string; value: string; matchedBy: string }>;
   missingRequired: FormFieldDescriptor[];
   ambiguousFields: FormFieldDescriptor[];
+  unsupportedFields: FormFieldDescriptor[];
   skippedSensitive: FormFieldDescriptor[];
 }
 
@@ -113,6 +116,7 @@ export function mapPackToFormFields(
   const mappings: Array<{ fieldKey: string; value: string; matchedBy: string }> = [];
   const missingRequired: FormFieldDescriptor[] = [];
   const ambiguousFields: FormFieldDescriptor[] = [];
+  const unsupportedFields: FormFieldDescriptor[] = [];
   const skippedSensitive: FormFieldDescriptor[] = [];
 
   for (const field of fields) {
@@ -132,6 +136,17 @@ export function mapPackToFormFields(
       continue;
     }
 
+    // Prevent duplicate filling on fields already populated by the user or extension
+    if (field.alreadyFilled) {
+      continue;
+    }
+
+    // Unsupported portal: do not guess field mappings
+    if (portal === "UNSUPPORTED") {
+      unsupportedFields.push(field);
+      continue;
+    }
+
     // File inputs cannot be silently populated via value assignment in browser scripts
     if (typeLower === "file") {
       if (field.required) missingRequired.push(field);
@@ -141,7 +156,7 @@ export function mapPackToFormFields(
     let matchedValue: string | undefined;
     let matchedBy = "";
 
-    if (portal !== "UNSUPPORTED") {
+    {
       const adapter = PORTAL_ADAPTERS[portal];
       const fieldTokens = `${field.name ?? ""} ${field.id ?? ""}`.toLowerCase();
       const candidateMap: Record<string, string | undefined> = {
@@ -210,10 +225,22 @@ export function mapPackToFormFields(
     }
 
     if (matchedValue && matchedValue.trim()) {
-      mappings.push({ fieldKey: field.key, value: matchedValue, matchedBy });
+      if (typeLower === "select-one" && Array.isArray(field.options) && field.options.length > 0) {
+        const lowerVal = matchedValue.trim().toLowerCase();
+        const exactOption = field.options.find(
+          (opt) => opt.trim().toLowerCase() === lowerVal || opt.toLowerCase().includes(lowerVal)
+        );
+        if (exactOption) {
+          mappings.push({ fieldKey: field.key, value: exactOption, matchedBy });
+        } else {
+          ambiguousFields.push(field);
+        }
+      } else {
+        mappings.push({ fieldKey: field.key, value: matchedValue, matchedBy });
+      }
     } else if (field.required) {
       missingRequired.push(field);
-    } else if (typeLower === "textarea" || typeLower === "select-one") {
+    } else if (typeLower === "textarea" || typeLower === "select-one" || typeLower === "radio" || typeLower === "checkbox") {
       ambiguousFields.push(field);
     }
   }
@@ -223,6 +250,7 @@ export function mapPackToFormFields(
     mappings,
     missingRequired,
     ambiguousFields,
+    unsupportedFields,
     skippedSensitive,
   };
 }

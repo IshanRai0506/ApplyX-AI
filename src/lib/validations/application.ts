@@ -61,9 +61,11 @@ export const updateApplicationSchema = z.object({
 
 export const oneClickPrepareSchema = z.object({
   jobId: z.string().uuid("Valid jobId is required"),
+  resumeId: z.string().uuid().optional(),
   includeCoverLetter: z.boolean().optional().default(true),
+  tailorResume: z.boolean().optional().default(true),
   templateId: z
-    .enum(["ats-minimal", "modern-professional", "software-engineer", "graduate-fresher"])
+    .enum(["ats-minimal", "professional", "modern-professional", "software-engineer", "graduate-fresher"])
     .optional()
     .default("ats-minimal"),
   questions: z.array(z.string().trim().min(3).max(300)).max(6).optional(),
