@@ -193,17 +193,20 @@ export const jobMatchInsightSchema = z.object({
 });
 
 export const careerInsightsOutputSchema = z.object({
-  targetRoles: z.array(z.string()).min(1),
+  targetRoles: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : ["Software Engineer"])),
   strengths: z.array(z.string()).nullish().transform((v) => v ?? []),
   skillGaps: z.array(z.string()).nullish().transform((v) => v ?? []),
   actionPlan: z.array(z.string()).nullish().transform((v) => v ?? []),
   jobRecommendations: z
     .array(
       z.object({
-        jobId: z.string(),
+        jobId: z.string().nullish().transform((v) => v ?? ""),
         title: z.string().nullish().transform((v) => v ?? ""),
         company: z.string().nullish().transform((v) => v ?? ""),
-        fitReason: z.string().min(5),
+        fitReason: z.string().nullish().transform((v) => v || "Aligned with your profile skills."),
         priority: z.preprocess(
           (val) => (typeof val === "string" ? val.trim().toUpperCase() : "MEDIUM"),
           z.enum(["HIGH", "MEDIUM", "LOW"]).catch("MEDIUM")

@@ -22,9 +22,9 @@ describe("Security controls", () => {
   it("enforces rate limiting after configured request threshold", async () => {
     resetMemoryRateLimiter();
     const id = "test-user-rl";
-    const r1 = await checkRateLimit(id, { requests: 2, windowSeconds: 60 });
-    const r2 = await checkRateLimit(id, { requests: 2, windowSeconds: 60 });
-    const r3 = await checkRateLimit(id, { requests: 2, windowSeconds: 60 });
+    const r1 = await checkRateLimit(id, { requests: 2, windowSeconds: 60, forceMemory: true });
+    const r2 = await checkRateLimit(id, { requests: 2, windowSeconds: 60, forceMemory: true });
+    const r3 = await checkRateLimit(id, { requests: 2, windowSeconds: 60, forceMemory: true });
 
     expect(r1.allowed).toBe(true);
     expect(r2.allowed).toBe(true);

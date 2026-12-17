@@ -36,12 +36,12 @@ function getUpstashRatelimit(requests: number, windowSeconds: number): Ratelimit
 
 export async function checkRateLimit(
   identifier: string,
-  options: { requests?: number; windowSeconds?: number } = {}
+  options: { requests?: number; windowSeconds?: number; forceMemory?: boolean } = {}
 ): Promise<RateLimitResult> {
   const requests = options.requests ?? 30;
   const windowSeconds = options.windowSeconds ?? 60;
 
-  const limiter = getUpstashRatelimit(requests, windowSeconds);
+  const limiter = options.forceMemory ? null : getUpstashRatelimit(requests, windowSeconds);
   if (limiter) {
     try {
       const res = await limiter.limit(identifier);
