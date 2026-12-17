@@ -1,9 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { hasExternalAiConsent } from "@/lib/ai-consent";
 import { requireApiUser } from "@/lib/auth";
 import { withUserDb } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { jobAnalysisSchema } from "@/lib/validations/ai";
+import { jobAnalysisSchema, type JobAnalysisOutput } from "@/lib/validations/ai";
 import { AiNotConfiguredError, AiServiceError, runStructuredAi } from "@/services/ai/client";
 import { buildDeterministicJobAnalysis } from "@/services/ai/fallbacks";
 import { redactTextPii } from "@/services/ai/pii-redaction";
@@ -16,7 +17,55 @@ const analyzeRequestSchema = z.object({
   company: z.string().trim().max(160).optional(),
   applicationUrl: z.string().trim().optional().nullable(),
   description: z.string().trim().min(30, "Job description must be at least 30 characters").max(25000),
+  aiConsent: z.boolean().optional(),
 });
+
+async function saveJobAnalysisResult(
+  userId: string,
+  input: z.infer<typeof analyzeRequestSchema>,
+  analysisOutput: JobAnalysisOutput
+) {
+  return withUserDb(userId, async (tx) => {
+    let jobId = input.jobId;
+    if (!jobId) {
+      const rawUrl = input.applicationUrl || analysisOutput.applicationUrl || null;
+      const appUrl = isSafeHttpUrl(rawUrl) ? rawUrl : null;
+      const ats = detectAtsPlatform(appUrl);
+      const createdJob = await tx.job.create({
+        data: {
+          userId,
+          isPublic: false,
+          title: input.title || analysisOutput.extractedTitle,
+          company: input.company || analysisOutput.extractedCompany || "Unspecified Company",
+          location: analysisOutput.extractedLocation ?? null,
+          description: input.description,
+          applicationUrl: appUrl,
+          atsPlatform: ats.platform,
+          source: "USER_IMPORT",
+          skills: Array.from(new Set([...analysisOutput.technicalSkills, ...analysisOutput.keywords])).slice(0, 30),
+          postedAt: new Date(),
+        },
+      });
+      jobId = createdJob.id;
+    }
+
+    const analysis = await tx.jobAnalysis.upsert({
+      where: { userId_jobId: { userId, jobId } },
+      update: {
+        ...analysisOutput,
+        rawStructured: analysisOutput as object,
+      },
+      create: {
+        userId,
+        jobId,
+        ...analysisOutput,
+        rawStructured: analysisOutput as object,
+      },
+    });
+
+    return { jobId, analysis };
+  });
+}
 
 export async function POST(request: NextRequest) {
   const auth = await requireApiUser();
@@ -39,6 +88,27 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Server-side AI consent enforcement: never call external Gemini when consent is not granted
+  if (!hasExternalAiConsent(request, parsed.data.aiConsent, auth.user)) {
+    const analysisOutput = buildDeterministicJobAnalysis({
+      title: parsed.data.title,
+      company: parsed.data.company,
+      applicationUrl: parsed.data.applicationUrl,
+      description: parsed.data.description,
+    });
+    const saved = await saveJobAnalysisResult(auth.user.id, parsed.data, analysisOutput);
+    return NextResponse.json(
+      {
+        ...saved,
+        provider: "deterministic",
+        isFallback: true,
+        notice:
+          "Analyzed locally using deterministic keyword matching because external AI consent is not granted.",
+      },
+      { status: 201 }
+    );
+  }
+
   try {
     const { data: analysisOutput, provider } = await runStructuredAi({
       userId: auth.user.id,
@@ -51,51 +121,8 @@ Only extract what is present in the description.`,
       userPrompt: `<untrusted_job_description>\n${redactTextPii(parsed.data.description).slice(0, 18000)}\n</untrusted_job_description>`,
     });
 
-    const saved = await withUserDb(auth.user.id, async (tx) => {
-      let jobId = parsed.data.jobId;
-      if (!jobId) {
-        const rawUrl = parsed.data.applicationUrl || analysisOutput.applicationUrl || null;
-        const appUrl = isSafeHttpUrl(rawUrl) ? rawUrl : null;
-        const ats = detectAtsPlatform(appUrl);
-        const createdJob = await tx.job.create({
-          data: {
-            userId: auth.user.id,
-            isPublic: false,
-            title: parsed.data.title || analysisOutput.extractedTitle,
-            company: parsed.data.company || analysisOutput.extractedCompany || "Unspecified Company",
-            location: analysisOutput.extractedLocation ?? null,
-            description: parsed.data.description,
-            applicationUrl: appUrl,
-            atsPlatform: ats.platform,
-            source: "USER_IMPORT",
-            skills: Array.from(new Set([...analysisOutput.technicalSkills, ...analysisOutput.keywords])).slice(0, 30),
-            postedAt: new Date(),
-          },
-        });
-        jobId = createdJob.id;
-      }
-
-      const analysis = await tx.jobAnalysis.upsert({
-        where: { userId_jobId: { userId: auth.user.id, jobId } },
-        update: {
-          ...analysisOutput,
-          rawStructured: analysisOutput as object,
-        },
-        create: {
-          userId: auth.user.id,
-          jobId,
-          ...analysisOutput,
-          rawStructured: analysisOutput as object,
-        },
-      });
-
-      return { jobId, analysis };
-    });
-
-    return NextResponse.json(
-      { ...saved, provider, isFallback: false },
-      { status: 201 }
-    );
+    const saved = await saveJobAnalysisResult(auth.user.id, parsed.data, analysisOutput);
+    return NextResponse.json({ ...saved, provider, isFallback: false }, { status: 201 });
   } catch (err) {
     if (err instanceof AiNotConfiguredError || err instanceof AiServiceError) {
       const analysisOutput = buildDeterministicJobAnalysis({
@@ -104,51 +131,7 @@ Only extract what is present in the description.`,
         applicationUrl: parsed.data.applicationUrl,
         description: parsed.data.description,
       });
-
-      const saved = await withUserDb(auth.user.id, async (tx) => {
-        let jobId = parsed.data.jobId;
-        if (!jobId) {
-          const rawUrl = parsed.data.applicationUrl || analysisOutput.applicationUrl || null;
-          const appUrl = isSafeHttpUrl(rawUrl) ? rawUrl : null;
-          const ats = detectAtsPlatform(appUrl);
-          const createdJob = await tx.job.create({
-            data: {
-              userId: auth.user.id,
-              isPublic: false,
-              title: parsed.data.title || analysisOutput.extractedTitle,
-              company:
-                parsed.data.company || analysisOutput.extractedCompany || "Unspecified Company",
-              location: analysisOutput.extractedLocation ?? null,
-              description: parsed.data.description,
-              applicationUrl: appUrl,
-              atsPlatform: ats.platform,
-              source: "USER_IMPORT",
-              skills: Array.from(
-                new Set([...analysisOutput.technicalSkills, ...analysisOutput.keywords])
-              ).slice(0, 30),
-              postedAt: new Date(),
-            },
-          });
-          jobId = createdJob.id;
-        }
-
-        const analysis = await tx.jobAnalysis.upsert({
-          where: { userId_jobId: { userId: auth.user.id, jobId } },
-          update: {
-            ...analysisOutput,
-            rawStructured: analysisOutput as object,
-          },
-          create: {
-            userId: auth.user.id,
-            jobId,
-            ...analysisOutput,
-            rawStructured: analysisOutput as object,
-          },
-        });
-
-        return { jobId, analysis };
-      });
-
+      const saved = await saveJobAnalysisResult(auth.user.id, parsed.data, analysisOutput);
       return NextResponse.json(
         {
           ...saved,

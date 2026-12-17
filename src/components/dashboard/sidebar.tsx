@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   BarChart3,
   Bookmark,
@@ -30,6 +30,8 @@ import {
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/components/theme-provider";
+import { useToast } from "@/components/ui/toast";
+import { performSignOut } from "@/lib/logout";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 interface NavItem {
@@ -101,10 +103,12 @@ export function DashboardShell({
 }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const router = useRouter();
   const { theme, toggleTheme } = useTheme();
+  const { toast } = useToast();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -134,21 +138,41 @@ export function DashboardShell({
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event: string, session: unknown) => {
+      // Skip listener navigation when explicit handleLogout owns the transition
+      if (signingOutRef.current) return;
       if (event === "SIGNED_OUT" || (!session && event !== "INITIAL_SESSION")) {
-        router.replace("/login");
+        window.location.assign("/login");
       }
     });
 
     return () => subscription.unsubscribe();
-  }, [router]);
+  }, []);
 
   const handleLogout = async () => {
+    if (signingOutRef.current) return;
     const supabase = createSupabaseBrowserClient();
-    if (supabase) {
-      await supabase.auth.signOut();
+    if (!supabase) {
+      window.location.assign("/login");
+      return;
     }
-    router.replace("/login");
-    router.refresh();
+
+    signingOutRef.current = true;
+    setSigningOut(true);
+
+    const res = await performSignOut(
+      () => supabase.auth.signOut(),
+      (url) => window.location.assign(url)
+    );
+
+    if (!res.ok) {
+      signingOutRef.current = false;
+      setSigningOut(false);
+      toast({
+        title: "Sign out failed",
+        description: res.error ?? "Please try again.",
+        variant: "error",
+      });
+    }
   };
 
   const isSavedView = pathname === "/dashboard/jobs" && searchParams.get("saved") === "true";
@@ -286,6 +310,7 @@ export function DashboardShell({
             variant="ghost"
             size={isCompact ? "icon" : "sm"}
             onClick={handleLogout}
+            disabled={signingOut}
             aria-label="Sign out"
             title="Sign out"
             className="text-red-600 hover:bg-red-500/10 hover:text-red-700 dark:text-red-400"

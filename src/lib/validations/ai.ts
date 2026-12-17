@@ -88,12 +88,12 @@ export const jobAnalysisSchema = z.object({
   employmentType: z.string().nullable().optional(),
   experienceRequirements: z.string().nullable().optional(),
   educationRequirements: z.string().nullable().optional(),
-  technicalSkills: z.array(z.string()).default([]),
-  softSkills: z.array(z.string()).default([]),
-  requiredQualifications: z.array(z.string()).default([]),
-  preferredQualifications: z.array(z.string()).default([]),
-  responsibilities: z.array(z.string()).default([]),
-  keywords: z.array(z.string()).default([]),
+  technicalSkills: z.array(z.string()).nullish().transform((v) => v ?? []),
+  softSkills: z.array(z.string()).nullish().transform((v) => v ?? []),
+  requiredQualifications: z.array(z.string()).nullish().transform((v) => v ?? []),
+  preferredQualifications: z.array(z.string()).nullish().transform((v) => v ?? []),
+  responsibilities: z.array(z.string()).nullish().transform((v) => v ?? []),
+  keywords: z.array(z.string()).nullish().transform((v) => v ?? []),
   applicationUrl: z.string().nullable().optional(),
 });
 

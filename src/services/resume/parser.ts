@@ -81,11 +81,10 @@ export async function extractResumeText(
     };
   }
 
-  // Dynamic import avoids pdf-parse attempting to read test fixtures at module load time
-  const pdfParseModule = await import("pdf-parse");
-  const pdfParse = pdfParseModule.default;
-  const parsed = await pdfParse(buffer);
-  const text = (parsed.text ?? "").trim();
+  // Use unpdf (modern pdf.js build) on a copied Uint8Array so the original upload buffer is never detached
+  const { extractText } = await import("unpdf");
+  const parsed = await extractText(new Uint8Array(buffer), { mergePages: true });
+  const text = (Array.isArray(parsed.text) ? parsed.text.join("\n") : (parsed.text ?? "")).trim();
 
   if (text.length < 50) {
     return {
