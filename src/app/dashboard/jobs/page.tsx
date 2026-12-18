@@ -350,15 +350,29 @@ function JobsPageContent() {
             </div>
             <div className="flex flex-wrap gap-1.5">
               {discovery.latestRun?.sourceStatuses &&
-                Object.entries(discovery.latestRun.sourceStatuses).map(([src, st]) => (
-                  <Badge
-                    key={src}
-                    variant={st.status === "OK" ? "success" : "warning"}
-                    title={st.error ?? undefined}
-                  >
-                    {src}: {st.status === "OK" ? st.count : `Error (${st.error ?? "failed"})`}
-                  </Badge>
-                ))}
+                Object.entries(discovery.latestRun.sourceStatuses).map(([src, st]) => {
+                  const variant =
+                    st.status === "OK"
+                      ? "success"
+                      : st.status === "PARTIAL"
+                      ? "warning"
+                      : st.status === "UNCONFIGURED"
+                      ? "outline"
+                      : "destructive";
+                  const label =
+                    st.status === "OK"
+                      ? `${src}: ${st.count}`
+                      : st.status === "PARTIAL"
+                      ? `${src}: ${st.count} (Partial)`
+                      : st.status === "UNCONFIGURED"
+                      ? `${src}: Unconfigured`
+                      : `${src}: Error${st.error ? ` (${st.error})` : ""}`;
+                  return (
+                    <Badge key={src} variant={variant} title={st.error ?? undefined}>
+                      {label}
+                    </Badge>
+                  );
+                })}
               {discovery.latestRun &&
                 (discovery.latestRun.status === "FAILED" ||
                   discovery.latestRun.status === "PARTIAL") && (

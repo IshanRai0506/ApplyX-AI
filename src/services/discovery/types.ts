@@ -25,9 +25,26 @@ export interface NormalizedJob {
   sourceId: string;
 }
 
+export type AdapterStatus = "OK" | "PARTIAL" | "UNCONFIGURED" | "ERROR";
+
+export interface BoardDiagnostic {
+  board: string;
+  kind: string;
+  status?: number;
+  message: string;
+}
+
+export interface AdapterResult {
+  jobs: NormalizedJob[];
+  status: AdapterStatus;
+  boardErrors?: BoardDiagnostic[];
+  error?: string;
+}
+
 export interface JobSourceAdapter {
   name: string;
   fetchJobs: () => Promise<NormalizedJob[]>;
+  fetchJobsWithMeta?: () => Promise<AdapterResult>;
 }
 
 export function stripHtml(html: string): string {

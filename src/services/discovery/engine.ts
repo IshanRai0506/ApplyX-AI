@@ -16,7 +16,13 @@ import {
   smartRecruitersAdapter,
   workableAdapter,
 } from "./adapters/ats-public";
-import type { JobSourceAdapter, NormalizedJob } from "./types";
+import type {
+  AdapterResult,
+  AdapterStatus,
+  BoardDiagnostic,
+  JobSourceAdapter,
+  NormalizedJob,
+} from "./types";
 
 const DEFAULT_ADAPTERS: JobSourceAdapter[] = [
   remotiveAdapter,
@@ -29,6 +35,13 @@ const DEFAULT_ADAPTERS: JobSourceAdapter[] = [
   smartRecruitersAdapter,
 ];
 
+export interface SourceStatusEntry {
+  status: AdapterStatus | string;
+  count: number;
+  error?: string;
+  boardErrors?: BoardDiagnostic[];
+}
+
 export interface DiscoveryRunSummary {
   runId: string;
   status: string;
@@ -37,7 +50,7 @@ export interface DiscoveryRunSummary {
   newJobs: number;
   expiredRemoved: number;
   matchesCreated: number;
-  sourceStatuses: Record<string, { status: string; count: number; error?: string }>;
+  sourceStatuses: Record<string, SourceStatusEntry>;
 }
 
 export function deduplicateJobs(jobs: NormalizedJob[]): NormalizedJob[] {
@@ -87,16 +100,44 @@ export async function runWorldwideDiscovery(options: {
   });
 
   try {
-  const sourceStatuses: Record<string, { status: string; count: number; error?: string }> = {};
+  const sourceStatuses: Record<string, SourceStatusEntry> = {};
   const errors: Array<{ source: string; message: string }> = [];
   const collected: NormalizedJob[] = [];
 
-  const settled = await Promise.allSettled(adapters.map((a) => a.fetchJobs()));
+  const settled = await Promise.allSettled(
+    adapters.map(async (adapter): Promise<AdapterResult> => {
+      if (adapter.fetchJobsWithMeta) {
+        return adapter.fetchJobsWithMeta();
+      }
+      const jobs = await adapter.fetchJobs();
+      return { jobs, status: "OK" };
+    })
+  );
+
+  let hasOkOrPartialSuccess = false;
   settled.forEach((res, idx) => {
     const adapter = adapters[idx]!;
     if (res.status === "fulfilled") {
-      sourceStatuses[adapter.name] = { status: "OK", count: res.value.length };
-      collected.push(...res.value);
+      const outcome = res.value;
+      sourceStatuses[adapter.name] = {
+        status: outcome.status,
+        count: outcome.jobs.length,
+        ...(outcome.error ? { error: outcome.error } : {}),
+        ...(outcome.boardErrors?.length ? { boardErrors: outcome.boardErrors } : {}),
+      };
+      collected.push(...outcome.jobs);
+      if (outcome.status === "OK" || outcome.status === "PARTIAL") {
+        hasOkOrPartialSuccess = true;
+      }
+      if (outcome.status === "ERROR" || outcome.status === "PARTIAL") {
+        const msg = outcome.error ?? "Source reported partial/error status";
+        errors.push({ source: adapter.name, message: msg });
+        logger.warn("Discovery adapter reported errors", {
+          source: adapter.name,
+          status: outcome.status,
+          error: msg,
+        });
+      }
     } else {
       const msg = res.reason instanceof Error ? res.reason.message : "Unknown source error";
       sourceStatuses[adapter.name] = { status: "ERROR", count: 0, error: msg };
@@ -247,9 +288,14 @@ export async function runWorldwideDiscovery(options: {
     }
   }
 
-  // Mark expired or stale (>30 days unverified) public jobs; never expire jobs from a source that failed in this run
+  // Mark expired or stale (>30 days unverified) public jobs; never expire jobs from failed, partial, or unconfigured sources
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const failedSources = errors.map((e) => e.source);
+  const protectedSources = Object.entries(sourceStatuses)
+    .filter(
+      ([, st]) =>
+        st.status === "ERROR" || st.status === "PARTIAL" || st.status === "UNCONFIGURED"
+    )
+    .map(([name]) => name);
   const expiredRes = await prisma.job.updateMany({
     where: {
       isPublic: true,
@@ -258,7 +304,7 @@ export async function runWorldwideDiscovery(options: {
         { expiresAt: { lt: new Date() } },
         {
           lastVerifiedAt: { lt: thirtyDaysAgo },
-          ...(failedSources.length > 0 ? { source: { notIn: failedSources } } : {}),
+          ...(protectedSources.length > 0 ? { source: { notIn: protectedSources } } : {}),
         },
       ],
     },
@@ -396,7 +442,7 @@ export async function runWorldwideDiscovery(options: {
   const finalStatus =
     errors.length === 0
       ? "COMPLETED"
-      : deduped.length > 0
+      : deduped.length > 0 || hasOkOrPartialSuccess
       ? "PARTIAL"
       : "FAILED";
 

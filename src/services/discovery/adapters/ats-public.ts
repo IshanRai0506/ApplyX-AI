@@ -1,9 +1,12 @@
 import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
 import { isSafeHttpUrl } from "@/lib/utils";
+import { fetchJsonWithRetry, type HttpJsonResult } from "../http";
 import {
   inferEmploymentType,
   inferExperienceLevel,
   stripHtml,
+  type AdapterResult,
+  type BoardDiagnostic,
   type JobSourceAdapter,
   type NormalizedJob,
 } from "../types";
@@ -27,6 +30,42 @@ interface LeverPosting {
   description?: string;
 }
 
+interface AshbyJob {
+  id: string;
+  title: string;
+  location?: string;
+  isRemote?: boolean;
+  employmentType?: string;
+  publishedDate?: string;
+  jobUrl?: string;
+  applyUrl?: string;
+  descriptionPlain?: string;
+  descriptionHtml?: string;
+}
+
+interface WorkableJob {
+  shortcode: string;
+  title: string;
+  url: string;
+  application_url?: string;
+  country?: string;
+  city?: string;
+  telecommuting?: boolean;
+  employment_type?: string;
+  published_on?: string;
+  description?: string;
+}
+
+interface SmartRecruitersPosting {
+  id: string;
+  name: string;
+  releasedDate?: string;
+  ref?: string;
+  location?: { city?: string; country?: string; remote?: boolean };
+  typeOfEmployment?: { label?: string };
+  experienceLevel?: { label?: string };
+}
+
 function getBoardTokens(envVar: string | undefined): string[] {
   if (!envVar) return [];
   return envVar
@@ -35,29 +74,82 @@ function getBoardTokens(envVar: string | undefined): string[] {
     .filter((s) => /^[a-zA-Z0-9_-]+$/.test(s));
 }
 
+async function runAtsBoardAdapter<T>(
+  boards: string[],
+  fetchBoard: (board: string) => Promise<{
+    res: HttpJsonResult<T>;
+    map: (data: T) => NormalizedJob[];
+  }>
+): Promise<AdapterResult> {
+  if (boards.length === 0) {
+    return { jobs: [], status: "UNCONFIGURED" };
+  }
+
+  const targetBoards = boards.slice(0, 10);
+  const jobs: NormalizedJob[] = [];
+  const boardErrors: BoardDiagnostic[] = [];
+  let succeededBoards = 0;
+
+  for (const board of targetBoards) {
+    try {
+      const { res, map } = await fetchBoard(board);
+      if (!res.ok) {
+        boardErrors.push({
+          board,
+          kind: res.kind,
+          status: res.status,
+          message: res.message,
+        });
+        continue;
+      }
+      succeededBoards += 1;
+      jobs.push(...map(res.data));
+    } catch (err) {
+      boardErrors.push({
+        board,
+        kind: "UNEXPECTED",
+        message: err instanceof Error ? err.message : "Board processing failed",
+      });
+    }
+  }
+
+  if (boardErrors.length === 0) {
+    return { jobs, status: "OK" };
+  }
+
+  const summary = boardErrors
+    .slice(0, 3)
+    .map((b) => `${b.board}: ${b.message}`)
+    .join("; ");
+
+  return {
+    jobs,
+    status: succeededBoards > 0 ? "PARTIAL" : "ERROR",
+    boardErrors,
+    error:
+      boardErrors.length > 3
+        ? `${summary} (+${boardErrors.length - 3} more)`
+        : summary,
+  };
+}
+
 export const greenhouseAdapter: JobSourceAdapter = {
   name: "GREENHOUSE",
-  async fetchJobs(): Promise<NormalizedJob[]> {
+  async fetchJobsWithMeta(): Promise<AdapterResult> {
     const boards = getBoardTokens(process.env.GREENHOUSE_BOARDS);
-    if (boards.length === 0) return [];
-
-    const results: NormalizedJob[] = [];
-    for (const board of boards.slice(0, 10)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const res = await fetch(
-          `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`,
-          { signal: controller.signal, cache: "no-store" }
-        );
-        if (!res.ok) continue;
-        const data = (await res.json()) as { jobs?: GreenhouseJob[] };
-        for (const j of (data.jobs ?? []).slice(0, 20)) {
-          if (!isSafeHttpUrl(j.absolute_url)) continue;
+    return runAtsBoardAdapter<{ jobs?: GreenhouseJob[] }>(boards, async (board) => ({
+      res: await fetchJsonWithRetry<{ jobs?: GreenhouseJob[] }>(
+        `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`
+      ),
+      map: (data) => {
+        const list = Array.isArray(data?.jobs) ? data.jobs.slice(0, 20) : [];
+        const out: NormalizedJob[] = [];
+        for (const j of list) {
+          if (!j?.id || !j?.title || !isSafeHttpUrl(j.absolute_url)) continue;
           const desc = stripHtml(j.content || j.title);
           const loc = j.location?.name || null;
           const locInfo = classifyJobLocation(loc, Boolean(loc?.toLowerCase().includes("remote")));
-          results.push({
+          out.push({
             title: j.title.trim(),
             company: board,
             country: locInfo.country,
@@ -82,37 +174,34 @@ export const greenhouseAdapter: JobSourceAdapter = {
             sourceId: `${board}:${j.id}`,
           });
         }
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return results;
+        return out;
+      },
+    }));
+  },
+  async fetchJobs(): Promise<NormalizedJob[]> {
+    const res = await this.fetchJobsWithMeta!();
+    if (res.status === "ERROR") throw new Error(res.error ?? "Greenhouse request failed");
+    return res.jobs;
   },
 };
 
 export const leverAdapter: JobSourceAdapter = {
   name: "LEVER",
-  async fetchJobs(): Promise<NormalizedJob[]> {
+  async fetchJobsWithMeta(): Promise<AdapterResult> {
     const boards = getBoardTokens(process.env.LEVER_BOARDS);
-    if (boards.length === 0) return [];
-
-    const results: NormalizedJob[] = [];
-    for (const company of boards.slice(0, 10)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const res = await fetch(`https://api.lever.co/v0/postings/${company}?mode=json`, {
-          signal: controller.signal,
-          cache: "no-store",
-        });
-        if (!res.ok) continue;
-        const list = (await res.json()) as LeverPosting[];
-        for (const j of (Array.isArray(list) ? list : []).slice(0, 20)) {
-          if (!isSafeHttpUrl(j.hostedUrl)) continue;
+    return runAtsBoardAdapter<LeverPosting[]>(boards, async (company) => ({
+      res: await fetchJsonWithRetry<LeverPosting[]>(
+        `https://api.lever.co/v0/postings/${company}?mode=json`
+      ),
+      map: (list) => {
+        const items = Array.isArray(list) ? list.slice(0, 20) : [];
+        const out: NormalizedJob[] = [];
+        for (const j of items) {
+          if (!j?.id || !j?.text || !isSafeHttpUrl(j.hostedUrl)) continue;
           const desc = stripHtml(j.descriptionPlain || j.description || j.text);
           const loc = j.categories?.location || null;
           const locInfo = classifyJobLocation(loc, Boolean(loc?.toLowerCase().includes("remote")));
-          results.push({
+          out.push({
             title: j.text.trim(),
             company,
             country: locInfo.country,
@@ -137,51 +226,43 @@ export const leverAdapter: JobSourceAdapter = {
             sourceId: `${company}:${j.id}`,
           });
         }
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return results;
+        return out;
+      },
+    }));
+  },
+  async fetchJobs(): Promise<NormalizedJob[]> {
+    const res = await this.fetchJobsWithMeta!();
+    if (res.status === "ERROR") throw new Error(res.error ?? "Lever request failed");
+    return res.jobs;
   },
 };
 
-interface AshbyJob {
-  id: string;
-  title: string;
-  location?: string;
-  isRemote?: boolean;
-  employmentType?: string;
-  publishedDate?: string;
-  jobUrl?: string;
-  applyUrl?: string;
-  descriptionPlain?: string;
-  descriptionHtml?: string;
-}
-
 export const ashbyAdapter: JobSourceAdapter = {
   name: "ASHBY",
-  async fetchJobs(): Promise<NormalizedJob[]> {
+  async fetchJobsWithMeta(): Promise<AdapterResult> {
     const boards = getBoardTokens(process.env.ASHBY_BOARDS);
-    if (boards.length === 0) return [];
-
-    const results: NormalizedJob[] = [];
-    for (const board of boards.slice(0, 10)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const res = await fetch(
-          `https://api.ashbyhq.com/posting-api/job-board/${board}?includeCompensation=true`,
-          { signal: controller.signal, cache: "no-store" }
-        );
-        if (!res.ok) continue;
-        const data = (await res.json()) as { jobs?: AshbyJob[] };
-        for (const j of (data.jobs ?? []).slice(0, 20)) {
-          const url = isSafeHttpUrl(j.applyUrl) ? j.applyUrl! : isSafeHttpUrl(j.jobUrl) ? j.jobUrl! : null;
+    return runAtsBoardAdapter<{ jobs?: AshbyJob[] }>(boards, async (board) => ({
+      res: await fetchJsonWithRetry<{ jobs?: AshbyJob[] }>(
+        `https://api.ashbyhq.com/posting-api/job-board/${board}?includeCompensation=true`
+      ),
+      map: (data) => {
+        const items = Array.isArray(data?.jobs) ? data.jobs.slice(0, 20) : [];
+        const out: NormalizedJob[] = [];
+        for (const j of items) {
+          if (!j?.id || !j?.title) continue;
+          const url = isSafeHttpUrl(j.applyUrl)
+            ? j.applyUrl!
+            : isSafeHttpUrl(j.jobUrl)
+            ? j.jobUrl!
+            : null;
           if (!url) continue;
           const desc = stripHtml(j.descriptionPlain || j.descriptionHtml || j.title);
           const loc = j.location || null;
-          const locInfo = classifyJobLocation(loc, Boolean(j.isRemote || loc?.toLowerCase().includes("remote")));
-          results.push({
+          const locInfo = classifyJobLocation(
+            loc,
+            Boolean(j.isRemote || loc?.toLowerCase().includes("remote"))
+          );
+          out.push({
             title: j.title.trim(),
             company: board,
             country: locInfo.country,
@@ -206,51 +287,40 @@ export const ashbyAdapter: JobSourceAdapter = {
             sourceId: `${board}:${j.id}`,
           });
         }
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return results;
+        return out;
+      },
+    }));
+  },
+  async fetchJobs(): Promise<NormalizedJob[]> {
+    const res = await this.fetchJobsWithMeta!();
+    if (res.status === "ERROR") throw new Error(res.error ?? "Ashby request failed");
+    return res.jobs;
   },
 };
 
-interface WorkableJob {
-  shortcode: string;
-  title: string;
-  url: string;
-  application_url?: string;
-  country?: string;
-  city?: string;
-  telecommuting?: boolean;
-  employment_type?: string;
-  published_on?: string;
-  description?: string;
-}
-
 export const workableAdapter: JobSourceAdapter = {
   name: "WORKABLE",
-  async fetchJobs(): Promise<NormalizedJob[]> {
+  async fetchJobsWithMeta(): Promise<AdapterResult> {
     const accounts = getBoardTokens(process.env.WORKABLE_BOARDS);
-    if (accounts.length === 0) return [];
-
-    const results: NormalizedJob[] = [];
-    for (const account of accounts.slice(0, 10)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const res = await fetch(
-          `https://apply.workable.com/api/v1/widget/accounts/${account}`,
-          { signal: controller.signal, cache: "no-store" }
-        );
-        if (!res.ok) continue;
-        const data = (await res.json()) as { jobs?: WorkableJob[] };
-        for (const j of (data.jobs ?? []).slice(0, 20)) {
-          const url = isSafeHttpUrl(j.application_url) ? j.application_url! : isSafeHttpUrl(j.url) ? j.url! : null;
+    return runAtsBoardAdapter<{ jobs?: WorkableJob[] }>(accounts, async (account) => ({
+      res: await fetchJsonWithRetry<{ jobs?: WorkableJob[] }>(
+        `https://apply.workable.com/api/v1/widget/accounts/${account}`
+      ),
+      map: (data) => {
+        const items = Array.isArray(data?.jobs) ? data.jobs.slice(0, 20) : [];
+        const out: NormalizedJob[] = [];
+        for (const j of items) {
+          if (!j?.shortcode || !j?.title) continue;
+          const url = isSafeHttpUrl(j.application_url)
+            ? j.application_url!
+            : isSafeHttpUrl(j.url)
+            ? j.url!
+            : null;
           if (!url) continue;
           const desc = stripHtml(j.description || j.title);
           const loc = [j.city, j.country].filter(Boolean).join(", ") || null;
           const locInfo = classifyJobLocation(loc, Boolean(j.telecommuting));
-          results.push({
+          out.push({
             title: j.title.trim(),
             company: account,
             country: locInfo.country ?? (j.country || null),
@@ -275,46 +345,34 @@ export const workableAdapter: JobSourceAdapter = {
             sourceId: `${account}:${j.shortcode}`,
           });
         }
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return results;
+        return out;
+      },
+    }));
+  },
+  async fetchJobs(): Promise<NormalizedJob[]> {
+    const res = await this.fetchJobsWithMeta!();
+    if (res.status === "ERROR") throw new Error(res.error ?? "Workable request failed");
+    return res.jobs;
   },
 };
 
-interface SmartRecruitersPosting {
-  id: string;
-  name: string;
-  releasedDate?: string;
-  ref?: string;
-  location?: { city?: string; country?: string; remote?: boolean };
-  typeOfEmployment?: { label?: string };
-  experienceLevel?: { label?: string };
-}
-
 export const smartRecruitersAdapter: JobSourceAdapter = {
   name: "SMARTRECRUITERS",
-  async fetchJobs(): Promise<NormalizedJob[]> {
+  async fetchJobsWithMeta(): Promise<AdapterResult> {
     const companies = getBoardTokens(process.env.SMARTRECRUITERS_BOARDS);
-    if (companies.length === 0) return [];
-
-    const results: NormalizedJob[] = [];
-    for (const company of companies.slice(0, 10)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const res = await fetch(
-          `https://api.smartrecruiters.com/v1/companies/${company}/postings?limit=20`,
-          { signal: controller.signal, cache: "no-store" }
-        );
-        if (!res.ok) continue;
-        const data = (await res.json()) as { content?: SmartRecruitersPosting[] };
-        for (const j of (data.content ?? []).slice(0, 20)) {
+    return runAtsBoardAdapter<{ content?: SmartRecruitersPosting[] }>(companies, async (company) => ({
+      res: await fetchJsonWithRetry<{ content?: SmartRecruitersPosting[] }>(
+        `https://api.smartrecruiters.com/v1/companies/${company}/postings?limit=20`
+      ),
+      map: (data) => {
+        const items = Array.isArray(data?.content) ? data.content.slice(0, 20) : [];
+        const out: NormalizedJob[] = [];
+        for (const j of items) {
+          if (!j?.id || !j?.name) continue;
           const url = `https://jobs.smartrecruiters.com/${company}/${j.id}`;
           const loc = [j.location?.city, j.location?.country].filter(Boolean).join(", ") || null;
           const locInfo = classifyJobLocation(loc, Boolean(j.location?.remote));
-          results.push({
+          out.push({
             title: j.name.trim(),
             company,
             country: locInfo.country ?? (j.location?.country || null),
@@ -339,10 +397,13 @@ export const smartRecruitersAdapter: JobSourceAdapter = {
             sourceId: `${company}:${j.id}`,
           });
         }
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return results;
+        return out;
+      },
+    }));
+  },
+  async fetchJobs(): Promise<NormalizedJob[]> {
+    const res = await this.fetchJobsWithMeta!();
+    if (res.status === "ERROR") throw new Error(res.error ?? "SmartRecruiters request failed");
+    return res.jobs;
   },
 };
