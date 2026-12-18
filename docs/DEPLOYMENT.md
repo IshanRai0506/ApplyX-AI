@@ -21,6 +21,7 @@ Copy `.env.example` to `.env.local` and populate:
 - `AI_DAILY_REQUEST_LIMIT` & `AI_DAILY_TOKEN_LIMIT`: Per-user daily quotas (defaults: `50` requests, `100000` tokens)
 - `UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN`: Distributed rate limiting
 - `NEXT_PUBLIC_APP_URL`: `http://localhost:3000` locally, or your production Vercel domain
+- `GREENHOUSE_BOARDS`, `LEVER_BOARDS`, `ASHBY_BOARDS`, `WORKABLE_BOARDS`, `SMARTRECRUITERS_BOARDS`: Optional comma-separated ATS board identifiers. When omitted, Greenhouse, Lever, Ashby, and Workable use curated endpoint-verified defaults; setting an explicit list replaces defaults, and setting `""` disables that provider. SmartRecruiters has no curated defaults. Always verify board identifiers before configuring.
 
 ## 3. Database & RLS Setup
 ```bash

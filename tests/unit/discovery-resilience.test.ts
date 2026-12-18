@@ -193,8 +193,8 @@ describe("Stage 7D-A — ATS adapter metadata & board failure isolation", () => 
     delete process.env.GREENHOUSE_BOARDS;
   });
 
-  it("reports UNCONFIGURED when no boards are configured", async () => {
-    delete process.env.GREENHOUSE_BOARDS;
+  it("reports UNCONFIGURED when provider is explicitly disabled via empty board list", async () => {
+    process.env.GREENHOUSE_BOARDS = "";
     const res = await greenhouseAdapter.fetchJobsWithMeta!();
     expect(res).toEqual({ jobs: [], status: "UNCONFIGURED" });
   });

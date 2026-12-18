@@ -440,6 +440,7 @@ describe("Suite 3: remoteOkAdapter", () => {
 
 describe("Suite 4: greenhouseAdapter and leverAdapter", () => {
   it("parses Greenhouse boards, India/Worldwide/CountryRestricted/Ambiguous locations, and legacy fetchJobs", async () => {
+    process.env.GREENHOUSE_BOARDS = "";
     expect(await greenhouseAdapter.fetchJobsWithMeta!()).toEqual({ jobs: [], status: "UNCONFIGURED" });
 
     process.env.GREENHOUSE_BOARDS = "alpha,beta";
@@ -498,6 +499,7 @@ describe("Suite 4: greenhouseAdapter and leverAdapter", () => {
   });
 
   it("parses Lever postings, commitment/location, board diagnostics (UNCONFIGURED/OK/PARTIAL/ERROR), and malformed shapes", async () => {
+    process.env.LEVER_BOARDS = "";
     expect(await leverAdapter.fetchJobsWithMeta!()).toEqual({ jobs: [], status: "UNCONFIGURED" });
 
     process.env.LEVER_BOARDS = "good-lv,bad-lv";
@@ -563,6 +565,7 @@ describe("Suite 4: greenhouseAdapter and leverAdapter", () => {
 
 describe("Suite 5: ashbyAdapter, workableAdapter, and smartRecruitersAdapter", () => {
   it("tests Ashby UNCONFIGURED/OK/PARTIAL/ERROR, compensation edge cases, and legacy fetchJobs", async () => {
+    process.env.ASHBY_BOARDS = "";
     expect(await ashbyAdapter.fetchJobsWithMeta!()).toEqual({ jobs: [], status: "UNCONFIGURED" });
 
     process.env.ASHBY_BOARDS = "ash-good,ash-bad";
@@ -621,6 +624,7 @@ describe("Suite 5: ashbyAdapter, workableAdapter, and smartRecruitersAdapter", (
   });
 
   it("tests Workable UNCONFIGURED/OK/PARTIAL/ERROR, telecommuting, malformed shapes, and legacy fetchJobs", async () => {
+    process.env.WORKABLE_BOARDS = "";
     expect(await workableAdapter.fetchJobsWithMeta!()).toEqual({ jobs: [], status: "UNCONFIGURED" });
 
     process.env.WORKABLE_BOARDS = "wk-good,wk-bad";

@@ -1,6 +1,7 @@
 import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
 import { parseSalaryInfo, type ParsedSalaryInfo } from "@/lib/jobs/normalization";
 import { isSafeHttpUrl } from "@/lib/utils";
+import { getConfiguredBoards } from "../boards";
 import { fetchJsonWithRetry, type HttpJsonResult } from "../http";
 import {
   inferEmploymentType,
@@ -103,14 +104,6 @@ interface SmartRecruitersPostingDetail {
 }
 
 const SMARTRECRUITERS_DETAIL_CONCURRENCY = 3;
-
-function getBoardTokens(envVar: string | undefined): string[] {
-  if (!envVar) return [];
-  return envVar
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => /^[a-zA-Z0-9_-]+$/.test(s));
-}
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -291,7 +284,7 @@ async function runAtsBoardAdapter<T>(
 export const greenhouseAdapter: JobSourceAdapter = {
   name: "GREENHOUSE",
   async fetchJobsWithMeta(): Promise<AdapterResult> {
-    const boards = getBoardTokens(process.env.GREENHOUSE_BOARDS);
+    const boards = getConfiguredBoards("greenhouse", process.env.GREENHOUSE_BOARDS);
     return runAtsBoardAdapter<{ jobs?: GreenhouseJob[] }>(boards, async (board) => ({
       res: await fetchJsonWithRetry<{ jobs?: GreenhouseJob[] }>(
         `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`
@@ -348,7 +341,7 @@ export const greenhouseAdapter: JobSourceAdapter = {
 export const leverAdapter: JobSourceAdapter = {
   name: "LEVER",
   async fetchJobsWithMeta(): Promise<AdapterResult> {
-    const boards = getBoardTokens(process.env.LEVER_BOARDS);
+    const boards = getConfiguredBoards("lever", process.env.LEVER_BOARDS);
     return runAtsBoardAdapter<LeverPosting[]>(boards, async (company) => ({
       res: await fetchJsonWithRetry<LeverPosting[]>(
         `https://api.lever.co/v0/postings/${company}?mode=json`
@@ -410,7 +403,7 @@ export const leverAdapter: JobSourceAdapter = {
 export const ashbyAdapter: JobSourceAdapter = {
   name: "ASHBY",
   async fetchJobsWithMeta(): Promise<AdapterResult> {
-    const boards = getBoardTokens(process.env.ASHBY_BOARDS);
+    const boards = getConfiguredBoards("ashby", process.env.ASHBY_BOARDS);
     return runAtsBoardAdapter<{ jobs?: AshbyJob[] }>(boards, async (board) => ({
       res: await fetchJsonWithRetry<{ jobs?: AshbyJob[] }>(
         `https://api.ashbyhq.com/posting-api/job-board/${board}?includeCompensation=true`
@@ -481,7 +474,7 @@ export const ashbyAdapter: JobSourceAdapter = {
 export const workableAdapter: JobSourceAdapter = {
   name: "WORKABLE",
   async fetchJobsWithMeta(): Promise<AdapterResult> {
-    const accounts = getBoardTokens(process.env.WORKABLE_BOARDS);
+    const accounts = getConfiguredBoards("workable", process.env.WORKABLE_BOARDS);
     return runAtsBoardAdapter<{ jobs?: WorkableJob[] }>(accounts, async (account) => ({
       res: await fetchJsonWithRetry<{ jobs?: WorkableJob[] }>(
         `https://apply.workable.com/api/v1/widget/accounts/${account}`
@@ -564,7 +557,7 @@ function combineSmartRecruitersSections(detail: SmartRecruitersPostingDetail | n
 export const smartRecruitersAdapter: JobSourceAdapter = {
   name: "SMARTRECRUITERS",
   async fetchJobsWithMeta(): Promise<AdapterResult> {
-    const companies = getBoardTokens(process.env.SMARTRECRUITERS_BOARDS);
+    const companies = getConfiguredBoards("smartrecruiters", process.env.SMARTRECRUITERS_BOARDS);
     return runAtsBoardAdapter<{ content?: SmartRecruitersPosting[] }>(companies, async (company) => ({
       res: await fetchJsonWithRetry<{ content?: SmartRecruitersPosting[] }>(
         `https://api.smartrecruiters.com/v1/companies/${company}/postings?limit=20`
