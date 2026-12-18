@@ -16,12 +16,14 @@ import {
   smartRecruitersAdapter,
   workableAdapter,
 } from "./adapters/ats-public";
-import type {
-  AdapterResult,
-  AdapterStatus,
-  BoardDiagnostic,
-  JobSourceAdapter,
-  NormalizedJob,
+import {
+  inferExperienceLevel,
+  stripHtml,
+  type AdapterResult,
+  type AdapterStatus,
+  type BoardDiagnostic,
+  type JobSourceAdapter,
+  type NormalizedJob,
 } from "./types";
 
 const DEFAULT_ADAPTERS: JobSourceAdapter[] = [
@@ -168,12 +170,15 @@ export async function runWorldwideDiscovery(options: {
       location: true,
       workMode: true,
       applicationUrl: true,
+      description: true,
     },
   });
 
   const bySourceKey = new Map<string, string>();
   const byCanonicalKey = new Map<string, string>();
   const byUrlTitleKey = new Map<string, string>();
+  const existingDescById = new Map<string, string>();
+  const existingTitleById = new Map<string, string>();
 
   for (const existing of existingPublicJobs) {
     if (existing.sourceId) {
@@ -184,6 +189,8 @@ export async function runWorldwideDiscovery(options: {
     if (normUrl) {
       byUrlTitleKey.set(`${normUrl}::${normalizeJobTitle(existing.title)}`, existing.id);
     }
+    existingDescById.set(existing.id, existing.description ?? "");
+    existingTitleById.set(existing.id, existing.title ?? "");
   }
 
   // Upsert or refresh normalized public jobs
@@ -201,12 +208,35 @@ export async function runWorldwideDiscovery(options: {
           : undefined;
 
       if (crossSourceId) {
+        const currentDesc = (existingDescById.get(crossSourceId) ?? "").trim();
+        const currentTitle = (existingTitleById.get(crossSourceId) ?? job.title).trim();
+        const cleanIncoming = stripHtml(job.description ?? "").slice(0, 15000);
+        const isCurrentEmptyOrTitleOnly =
+          currentDesc.length === 0 ||
+          currentDesc.toLowerCase() === currentTitle.toLowerCase();
+        const isCurrentIncomplete =
+          currentDesc.length < 80 &&
+          cleanIncoming.length >= Math.max(120, currentDesc.length * 2);
+        const shouldUpgradeDesc =
+          cleanIncoming.length >= 40 &&
+          (isCurrentEmptyOrTitleOnly || isCurrentIncomplete);
+
+        const upgradedExperience = shouldUpgradeDesc
+          ? inferExperienceLevel(currentTitle, cleanIncoming)
+          : undefined;
+
         // Cross-source duplicate of an active public job: refresh without creating a duplicate row or overwriting source provenance
         await prisma.job.update({
           where: { id: crossSourceId },
           data: {
             lastVerifiedAt: new Date(),
             isExpired: false,
+            ...(shouldUpgradeDesc
+              ? {
+                  description: cleanIncoming,
+                  ...(upgradedExperience ? { experienceLevel: upgradedExperience } : {}),
+                }
+              : {}),
             ...(job.salaryRange
               ? {
                   salaryRange: job.salaryRange,
@@ -217,6 +247,9 @@ export async function runWorldwideDiscovery(options: {
               : {}),
           },
         });
+        if (shouldUpgradeDesc) {
+          existingDescById.set(crossSourceId, cleanIncoming);
+        }
         continue;
       }
 

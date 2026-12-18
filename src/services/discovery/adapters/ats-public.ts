@@ -71,6 +71,7 @@ interface WorkableJob {
   employment_type?: string;
   published_on?: string;
   description?: string;
+  full_description?: string;
 }
 
 interface SmartRecruitersPosting {
@@ -104,6 +105,38 @@ interface SmartRecruitersPostingDetail {
 }
 
 const SMARTRECRUITERS_DETAIL_CONCURRENCY = 3;
+const MAX_JOBS_PER_BOARD = 20;
+
+function getJobPriorityTier(job: NormalizedJob): number {
+  const isIndia =
+    job.country?.toLowerCase() === "india" ||
+    /\bindia\b/i.test(job.location ?? "");
+  const isFresher =
+    job.experienceLevel === "ENTRY" ||
+    job.experienceLevel === "INTERN" ||
+    job.employmentType === "INTERNSHIP" ||
+    job.employmentType === "GRADUATE";
+  const isWorldwideRemote =
+    job.workMode === "REMOTE" &&
+    job.country?.toLowerCase() === "worldwide";
+
+  if (isIndia && isFresher) return 0;
+  if (isIndia) return 1;
+  if (isWorldwideRemote) return 2;
+  return 3;
+}
+
+export function prioritizeAndCapJobs(
+  jobs: NormalizedJob[],
+  limit = MAX_JOBS_PER_BOARD
+): NormalizedJob[] {
+  if (jobs.length <= limit) {
+    return jobs;
+  }
+  return [...jobs]
+    .sort((a, b) => getJobPriorityTier(a) - getJobPriorityTier(b))
+    .slice(0, limit);
+}
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -290,7 +323,7 @@ export const greenhouseAdapter: JobSourceAdapter = {
         `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`
       ),
       map: (data) => {
-        const list = Array.isArray(data?.jobs) ? data.jobs.slice(0, 20) : [];
+        const list = Array.isArray(data?.jobs) ? data.jobs : [];
         const out: NormalizedJob[] = [];
         for (const j of list) {
           try {
@@ -327,7 +360,7 @@ export const greenhouseAdapter: JobSourceAdapter = {
             // Isolate malformed individual listing
           }
         }
-        return out;
+        return prioritizeAndCapJobs(out);
       },
     }));
   },
@@ -347,7 +380,7 @@ export const leverAdapter: JobSourceAdapter = {
         `https://api.lever.co/v0/postings/${company}?mode=json`
       ),
       map: (list) => {
-        const items = Array.isArray(list) ? list.slice(0, 20) : [];
+        const items = Array.isArray(list) ? list : [];
         const out: NormalizedJob[] = [];
         for (const j of items) {
           try {
@@ -389,7 +422,7 @@ export const leverAdapter: JobSourceAdapter = {
             // Isolate malformed individual listing
           }
         }
-        return out;
+        return prioritizeAndCapJobs(out);
       },
     }));
   },
@@ -409,7 +442,7 @@ export const ashbyAdapter: JobSourceAdapter = {
         `https://api.ashbyhq.com/posting-api/job-board/${board}?includeCompensation=true`
       ),
       map: (data) => {
-        const items = Array.isArray(data?.jobs) ? data.jobs.slice(0, 20) : [];
+        const items = Array.isArray(data?.jobs) ? data.jobs : [];
         const out: NormalizedJob[] = [];
         for (const j of items) {
           try {
@@ -460,7 +493,7 @@ export const ashbyAdapter: JobSourceAdapter = {
             // Isolate malformed individual listing
           }
         }
-        return out;
+        return prioritizeAndCapJobs(out);
       },
     }));
   },
@@ -477,10 +510,10 @@ export const workableAdapter: JobSourceAdapter = {
     const accounts = getConfiguredBoards("workable", process.env.WORKABLE_BOARDS);
     return runAtsBoardAdapter<{ jobs?: WorkableJob[] }>(accounts, async (account) => ({
       res: await fetchJsonWithRetry<{ jobs?: WorkableJob[] }>(
-        `https://apply.workable.com/api/v1/widget/accounts/${account}`
+        `https://apply.workable.com/api/v1/widget/accounts/${account}?details=true`
       ),
       map: (data) => {
-        const items = Array.isArray(data?.jobs) ? data.jobs.slice(0, 20) : [];
+        const items = Array.isArray(data?.jobs) ? data.jobs : [];
         const out: NormalizedJob[] = [];
         for (const j of items) {
           try {
@@ -492,7 +525,11 @@ export const workableAdapter: JobSourceAdapter = {
               ? j.url!
               : null;
             if (!url) continue;
-            const desc = stripHtml(typeof j.description === "string" && j.description.trim() ? j.description : j.title);
+            const rawDesc =
+            (typeof j.full_description === "string" && j.full_description.trim()) ||
+            (typeof j.description === "string" && j.description.trim()) ||
+            "";
+          const desc = rawDesc ? stripHtml(rawDesc) : "";
             const loc = [j.city, j.country].filter((v) => typeof v === "string" && v.trim()).join(", ") || null;
             const locInfo = classifyJobLocation(loc, Boolean(j.telecommuting));
             out.push({
@@ -523,7 +560,7 @@ export const workableAdapter: JobSourceAdapter = {
             // Isolate malformed individual listing
           }
         }
-        return out;
+        return prioritizeAndCapJobs(out);
       },
     }));
   },

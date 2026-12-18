@@ -62,12 +62,24 @@ export function stripHtml(html: string): string {
     .trim();
 }
 
+function extractExperienceSection(description: string): string {
+  const normalized = description.slice(0, 8000).toLowerCase();
+  const headingMatch = normalized.match(
+    /\b(minimum\s+qualifications|qualifications|requirements|what\s+you\s+bring|who\s+you\s+are|skills\s+required|experience\s+required|eligibility)\b[:\s-]*/i
+  );
+  if (headingMatch && typeof headingMatch.index === "number") {
+    return normalized.slice(headingMatch.index, headingMatch.index + 2500);
+  }
+  return normalized;
+}
+
 export function inferExperienceLevel(
   title: string,
   description = ""
 ): "INTERN" | "ENTRY" | "MID" | "SENIOR" | "LEAD" | null {
   const t = title.toLowerCase();
-  const d = description.slice(0, 1200).toLowerCase();
+  const fullDesc = description.slice(0, 8000).toLowerCase();
+  const focusedDesc = extractExperienceSection(description);
 
   // 1. Explicit title-level internship / co-op
   if (/\b(intern|internship|summer\s+intern|winter\s+intern|co-?op)\b/.test(t)) {
@@ -103,7 +115,10 @@ export function inferExperienceLevel(
 
   // Conservative conflict check: if title says entry-level but JD explicitly demands 5+ years, treat as unknown
   if (isTitleEntry) {
-    if (/\b([5-9]|1[0-9])\+?\s*years?\s+(?:of\s+)?experience\b/.test(d)) {
+    if (
+      /\b([5-9]|1[0-9])\+?\s*(?:years?|yrs?)\s+(?:of\s+)?experience\b/.test(focusedDesc) ||
+      /\b([5-9]|1[0-9])\+?\s*(?:years?|yrs?)\s+(?:of\s+)?experience\b/.test(fullDesc)
+    ) {
       return null;
     }
     return "ENTRY";
@@ -114,24 +129,33 @@ export function inferExperienceLevel(
     return "MID";
   }
 
-  // 6. Description-level experience extraction when title is neutral
+  // 6. Description-level experience extraction when title is neutral (check senior requirements before entry patterns)
   if (
-    /\b(0\s*years|0\s*[-–to]+\s*1\s*years?|1\s*year\s*or\s*less|up\s*to\s*1\s*year|0\s*[-–to]+\s*2\s*years?|1\s*[-–to]+\s*2\s*years?|freshers?\s*(?:welcome|eligible|can\s+apply)|for\s+freshers?)\b/.test(
-      d
+    /\b([5-9]|1[0-9])\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:[a-z-]+\s+){0,2}?experience\b/.test(
+      focusedDesc
+    ) ||
+    /\b([5-9]|1[0-9])\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:[a-z-]+\s+){0,2}?experience\b/.test(
+      fullDesc
     )
   ) {
-    return "ENTRY";
-  }
-
-  if (/\binternship\b/.test(d) && /\b(stipend|pursuing|undergraduate|final\s+year)\b/.test(d)) {
-    return "INTERN";
-  }
-
-  if (/\b([5-9]|1[0-9])\+?\s*years?\s+(?:of\s+)?experience\b/.test(d)) {
     return "SENIOR";
   }
 
-  if (/\b([2-4])\s*[-–to]+\s*([3-5])\+?\s*years?\s+(?:of\s+)?experience\b/.test(d)) {
+  const entryDescPattern =
+    /\b(0\s*years?|0\s*[-–to]+\s*1\s*(?:years?|yrs?)|1\s*year\s*or\s*less|up\s*to\s*1\s*year|0\s*[-–to]+\s*2\s*(?:years?|yrs?)|1\s*[-–to]+\s*2\s*(?:years?|yrs?)|freshers?\s*(?:welcome|eligible|can\s+apply)|for\s+freshers?)\b/;
+
+  if (entryDescPattern.test(focusedDesc) || entryDescPattern.test(fullDesc)) {
+    return "ENTRY";
+  }
+
+  if (/\binternship\b/.test(fullDesc) && /\b(stipend|pursuing|undergraduate|final\s+year)\b/.test(fullDesc)) {
+    return "INTERN";
+  }
+
+  if (
+    /\b([2-4])\s*[-–to]+\s*([3-5])\+?\s*(?:years?|yrs?)\s+(?:of\s+)?experience\b/.test(focusedDesc) ||
+    /\b([2-4])\s*[-–to]+\s*([3-5])\+?\s*(?:years?|yrs?)\s+(?:of\s+)?experience\b/.test(fullDesc)
+  ) {
     return "MID";
   }
 
