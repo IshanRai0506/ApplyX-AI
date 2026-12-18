@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -209,6 +210,19 @@ export default function ProfilePage() {
       <PageHeader
         title="Candidate Profile"
         description="Your verified source of truth for AI resume tailoring, cover letters, and One-Click Apply."
+        actions={
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/resumes">Resume Library</Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/analyzer">Job Analyzer</Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/tracker">App Tracker</Link>
+            </Button>
+          </>
+        }
       />
 
       <Card>

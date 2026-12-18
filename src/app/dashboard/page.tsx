@@ -47,12 +47,15 @@ export default async function DashboardOverviewPage() {
     overallScore: number;
     job: { id: string; title: string; company: string; location: string | null };
   }> = [];
-  let reminders: Array<{ id: string; title: string; dueAt: Date }> = [];
+  let reminders: Array<{ id: string; title: string; dueAt: Date; applicationId: string | null }> = [];
+  let awaitingApps: Array<{ id: string; company: string; jobTitle: string; status: string; updatedAt: Date }> = [];
   let aiLogs: Array<{ id: string; service: string; status: string; createdAt: Date }> = [];
   let publicJobsCount = 0;
   let jobsTodayCount = 0;
   let highMatchCount = 0;
+  let totalAppsCount = 0;
   let submittedAppsCount = 0;
+  let awaitingActionCount = 0;
   let interviewsCount = 0;
   let savedJobsCount = 0;
   let avgMatchScore = 0;
@@ -94,6 +97,7 @@ export default async function DashboardOverviewPage() {
       const [
         apps,
         allApps,
+        pendingApps,
         jobMatches,
         savedCount,
         upcomingReminders,
@@ -111,6 +115,15 @@ export default async function DashboardOverviewPage() {
           where: { userId: user.id },
           select: { status: true },
         }),
+        tx.application.findMany({
+          where: {
+            userId: user.id,
+            status: { in: ["PREPARING", "READY_TO_APPLY", "AWAITING_SUBMISSION"] },
+          },
+          orderBy: { updatedAt: "desc" },
+          take: 4,
+          select: { id: true, company: true, jobTitle: true, status: true, updatedAt: true },
+        }),
         tx.jobMatch.findMany({
           where: { userId: user.id },
           orderBy: { overallScore: "desc" },
@@ -121,7 +134,8 @@ export default async function DashboardOverviewPage() {
         tx.reminder.findMany({
           where: { userId: user.id, completed: false },
           orderBy: { dueAt: "asc" },
-          take: 4,
+          take: 5,
+          select: { id: true, title: true, dueAt: true, applicationId: true },
         }),
         tx.aiUsageLog.findMany({
           where: { userId: user.id },
@@ -136,6 +150,7 @@ export default async function DashboardOverviewPage() {
         profile,
         apps,
         allApps,
+        pendingApps,
         jobMatches,
         savedCount,
         upcomingReminders,
@@ -148,8 +163,13 @@ export default async function DashboardOverviewPage() {
 
     profileData = userData.profile;
     applications = userData.apps;
+    awaitingApps = userData.pendingApps;
+    totalAppsCount = userData.allApps.length;
     submittedAppsCount = userData.allApps.filter((a) =>
       ["SUBMITTED", "ASSESSMENT", "INTERVIEW", "OFFER"].includes(a.status)
+    ).length;
+    awaitingActionCount = userData.allApps.filter((a) =>
+      ["SAVED", "INTERESTED", "PREPARING", "READY_TO_APPLY", "AWAITING_SUBMISSION"].includes(a.status)
     ).length;
     interviewsCount = userData.allApps.filter((a) => a.status === "INTERVIEW").length;
     matches = userData.jobMatches.slice(0, 4);
@@ -303,11 +323,11 @@ export default async function DashboardOverviewPage() {
         </Card>
 
         <Card>
-          <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
+            <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
             <div>
-              <CardDescription>Submitted / Active Apps</CardDescription>
+              <CardDescription>Submitted / Total Apps</CardDescription>
               <CardTitle className="mt-1 text-2xl font-semibold tabular-nums">
-                {submittedAppsCount} <span className="text-sm font-normal text-muted-foreground">/ {applications.length}</span>
+                {submittedAppsCount} <span className="text-sm font-normal text-muted-foreground">/ {totalAppsCount}</span>
               </CardTitle>
             </div>
             <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400">
@@ -316,7 +336,7 @@ export default async function DashboardOverviewPage() {
           </CardHeader>
           <CardContent className="space-y-1.5 text-xs text-muted-foreground">
             <p>
-              Interviews: {interviewsCount} • Follow-ups: {reminders.length}
+              Awaiting action: {awaitingActionCount} • Interviews: {interviewsCount}
             </p>
             <Link
               href="/dashboard/tracker"
@@ -326,6 +346,23 @@ export default async function DashboardOverviewPage() {
             </Link>
           </CardContent>
         </Card>
+      </div>
+
+      {/* Quick Navigation Strip */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3">
+        <span className="mr-1 text-xs font-medium text-muted-foreground">Quick access:</span>
+        {[
+          { href: "/dashboard/profile", label: "Profile" },
+          { href: "/dashboard/resumes", label: "Resume Library" },
+          { href: "/dashboard/resume-builder", label: "Resume Builder" },
+          { href: "/dashboard/analyzer", label: "Job Analyzer" },
+          { href: "/dashboard/tracker", label: "App Tracker" },
+          { href: "/dashboard/interviews", label: "Interview Prep" },
+        ].map((q) => (
+          <Button key={q.href} variant="ghost" size="sm" asChild className="h-7 px-2.5 text-xs">
+            <Link href={q.href}>{q.label}</Link>
+          </Button>
+        ))}
       </div>
 
       {/* Main Workspace Grid */}
@@ -408,9 +445,10 @@ export default async function DashboardOverviewPage() {
             ) : (
               <div className="space-y-2.5">
                 {applications.map((app) => (
-                  <div
+                  <Link
                     key={app.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-border p-3"
+                    href={`/dashboard/tracker?applicationId=${encodeURIComponent(app.id)}`}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border p-3 transition-colors hover:border-primary/40 hover:bg-muted/40"
                   >
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-foreground">{app.jobTitle}</p>
@@ -421,8 +459,27 @@ export default async function DashboardOverviewPage() {
                     <Badge variant="outline" className="shrink-0">
                       {app.status.replace(/_/g, " ")}
                     </Badge>
-                  </div>
+                  </Link>
                 ))}
+              </div>
+            )}
+            {awaitingApps.length > 0 && (
+              <div className="mt-4 border-t border-border pt-3">
+                <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                  Awaiting your action ({awaitingApps.length})
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {awaitingApps.map((pending) => (
+                    <Link
+                      key={pending.id}
+                      href={`/dashboard/tracker?applicationId=${encodeURIComponent(pending.id)}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs hover:border-primary/40"
+                    >
+                      <span className="truncate font-medium">{pending.company}</span>
+                      <span className="text-muted-foreground">• {pending.status.replace(/_/g, " ")}</span>
+                    </Link>
+                  ))}
+                </div>
               </div>
             )}
           </CardContent>
@@ -449,20 +506,33 @@ export default async function DashboardOverviewPage() {
               />
             ) : (
               <ul className="space-y-2 text-sm">
-                {reminders.map((r) => (
-                  <li
-                    key={r.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-border p-2.5"
-                  >
-                    <span className="flex min-w-0 items-center gap-2 truncate">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{r.title}</span>
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {formatDateShort(r.dueAt)}
-                    </span>
-                  </li>
-                ))}
+                {reminders.map((r) => {
+                  const isOverdue = r.dueAt.getTime() < Date.now();
+                  const href = r.applicationId
+                    ? `/dashboard/tracker?applicationId=${encodeURIComponent(r.applicationId)}`
+                    : "/dashboard/tracker";
+                  return (
+                    <li key={r.id}>
+                      <Link
+                        href={href}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border p-2.5 transition-colors hover:border-primary/40 hover:bg-muted/40"
+                      >
+                        <span className="flex min-w-0 items-center gap-2 truncate">
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{r.title}</span>
+                          {isOverdue && (
+                            <Badge variant="destructive" className="shrink-0 text-[10px]">
+                              Overdue
+                            </Badge>
+                          )}
+                        </span>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {formatDateShort(r.dueAt)}
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </CardContent>

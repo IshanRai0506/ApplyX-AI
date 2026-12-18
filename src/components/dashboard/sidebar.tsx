@@ -33,6 +33,7 @@ import { useTheme } from "@/components/theme-provider";
 import { useToast } from "@/components/ui/toast";
 import { performSignOut } from "@/lib/logout";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { NotificationCenter } from "@/components/dashboard/notification-center";
 
 interface NavItem {
   href: string;
@@ -214,6 +215,7 @@ export function DashboardShell({
               size="icon"
               onClick={toggleCollapsed}
               aria-label="Collapse sidebar"
+              aria-expanded={!collapsed}
               className="hidden h-7 w-7 text-muted-foreground lg:inline-flex"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -228,6 +230,7 @@ export function DashboardShell({
               size="icon"
               onClick={toggleCollapsed}
               aria-label="Expand sidebar"
+              aria-expanded={!collapsed}
               className="h-7 w-7 text-muted-foreground"
             >
               <ChevronRight className="h-4 w-4" />
@@ -335,7 +338,7 @@ export function DashboardShell({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
         {/* Desktop & Mobile Top Utility Bar */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-card/90 px-4 backdrop-blur-md sm:px-6 lg:px-8">
           <div className="flex items-center gap-3 min-w-0">
@@ -363,6 +366,7 @@ export function DashboardShell({
           </div>
 
           <div className="flex items-center gap-2">
+            <NotificationCenter />
             <Button variant="outline" size="sm" asChild className="hidden sm:inline-flex">
               <Link href="/dashboard/jobs">
                 <Briefcase className="h-3.5 w-3.5" />

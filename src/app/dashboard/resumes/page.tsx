@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -267,6 +268,19 @@ export default function ResumesPage() {
       <PageHeader
         title="Resume Library"
         description="Upload PDF or DOCX resumes to private storage, review extracted fields, and verify them before saving to your profile."
+        actions={
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/profile">Profile</Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/resume-builder">Resume Builder</Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/dashboard/tracker">App Tracker</Link>
+            </Button>
+          </>
+        }
       />
 
       <AiConsentBanner />
