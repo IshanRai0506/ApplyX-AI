@@ -20,6 +20,17 @@ export const createJobSchema = z.object({
   deadlineAt: z.string().datetime().optional().nullable(),
 });
 
+const optionalBooleanParam = z
+  .union([z.boolean(), z.enum(["true", "false", "1", "0"])])
+  .optional()
+  .transform((v) =>
+    v === true || v === "true" || v === "1"
+      ? true
+      : v === false || v === "false" || v === "0"
+      ? false
+      : undefined
+  );
+
 export const jobFilterSchema = z.object({
   q: z.string().trim().max(120).optional(),
   company: z.string().trim().max(120).optional(),
@@ -35,17 +46,8 @@ export const jobFilterSchema = z.object({
   experienceLevel: z.string().trim().max(40).optional(),
   experienceBucket: z.enum(["INTERNSHIP", "FRESHER", "0_1", "1_2", "2_3", "3_5", "5_PLUS"]).optional(),
   category: z.string().trim().max(40).optional(),
-  techOnly: z.coerce.boolean().optional(),
-  saved: z
-    .union([z.boolean(), z.enum(["true", "false", "1", "0"])])
-    .optional()
-    .transform((v) =>
-      v === true || v === "true" || v === "1"
-        ? true
-        : v === false || v === "false" || v === "0"
-        ? false
-        : undefined
-    ),
+  techOnly: optionalBooleanParam,
+  saved: optionalBooleanParam,
   skill: z.string().trim().max(80).optional(),
   freshness: z.enum(["24h", "3d", "7d", "14d", "30d", "all"]).optional().default("all"),
   sort: z

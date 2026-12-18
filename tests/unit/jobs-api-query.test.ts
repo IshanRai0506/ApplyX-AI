@@ -110,6 +110,7 @@ describe("Stage 7E-B — /api/jobs saved-job filtering & scoped auxiliary reads"
       limit: 24,
       total: 1,
       totalPages: 1,
+      isCandidateWindowLimited: false,
     });
 
     // Both findMany and count use the exact same savedBy filter scoped to authenticated USER_A (ignoring query userId)
@@ -350,6 +351,7 @@ describe("Stage 7E-C — India-First Default Discovery Behavior", () => {
       limit: 12,
       total: 30,
       totalPages: 3,
+      isCandidateWindowLimited: false,
     });
     expect(findManyMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -458,7 +460,13 @@ describe("Stage 7E-D — Best-Match Ranking, Pagination & Deterministic Ordering
     expect(p1.jobs.map((j: { id: string }) => j.id)).toEqual(["usa-top-3", "usa-high-4"]);
     expect(p2.jobs.map((j: { id: string }) => j.id)).toEqual(["usa-mid-2", "usa-low-1"]);
     expect(p3.jobs.map((j: { id: string }) => j.id)).toEqual(["usa-zero-5"]);
-    expect(p1.pagination).toEqual({ page: 1, limit: 2, total: 5, totalPages: 3 });
+    expect(p1.pagination).toEqual({
+      page: 1,
+      limit: 2,
+      total: 5,
+      totalPages: 3,
+      isCandidateWindowLimited: false,
+    });
 
     const allIds = [...p1.jobs, ...p2.jobs, ...p3.jobs].map((j: { id: string }) => j.id);
     expect(new Set(allIds).size).toBe(5);
@@ -537,5 +545,225 @@ describe("Stage 7E-D — Best-Match Ranking, Pagination & Deterministic Ordering
         })
       );
     }
+  });
+});
+
+describe("Stage 7E-E — remoteScope Filtering & Candidate-Window Metadata", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRequireApiUser.mockResolvedValue({ user: { id: USER_A }, errorResponse: null });
+  });
+
+  function buildScopeFixtureJobs() {
+    return [
+      makeDbJob("scope-worldwide", {
+        country: "Worldwide",
+        city: null,
+        location: "Remote - Worldwide",
+        workMode: "REMOTE",
+      }),
+      makeDbJob("scope-india-remote", {
+        country: "India",
+        city: "Bengaluru",
+        location: "Remote, Bengaluru, India",
+        workMode: "REMOTE",
+      }),
+      makeDbJob("scope-country-restricted", {
+        country: "USA",
+        city: null,
+        location: "Remote, US Only",
+        workMode: "REMOTE",
+      }),
+      makeDbJob("scope-remote-unknown", {
+        country: null,
+        city: null,
+        location: "Remote",
+        workMode: "REMOTE",
+      }),
+      makeDbJob("scope-onsite", {
+        country: "India",
+        city: "Mumbai",
+        location: "Mumbai, India",
+        workMode: "ONSITE",
+      }),
+    ];
+  }
+
+  it("filters accurately for all five valid remoteScope enum values", async () => {
+    const scopeJobs = buildScopeFixtureJobs();
+    const cases: Array<[string, string[]]> = [
+      ["WORLDWIDE", ["scope-worldwide"]],
+      ["INDIA_REMOTE", ["scope-india-remote"]],
+      ["COUNTRY_RESTRICTED", ["scope-country-restricted"]],
+      ["REMOTE_UNKNOWN", ["scope-remote-unknown"]],
+      ["ONSITE_OR_HYBRID", ["scope-onsite"]],
+    ];
+
+    for (const [scope, expectedIds] of cases) {
+      mockWithUserDb.mockImplementation(async (_uid, fn) =>
+        fn({
+          job: {
+            findMany: vi.fn().mockResolvedValue(scopeJobs),
+            count: vi.fn().mockResolvedValue(scopeJobs.length),
+          },
+          savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+          jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+          profile: { findUnique: vi.fn().mockResolvedValue(null) },
+        })
+      );
+
+      const res = await getJobs(
+        new NextRequest(`http://localhost/api/jobs?remoteScope=${scope}&sort=best_match`)
+      );
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(expectedIds);
+      expect(json.pagination.total).toBe(expectedIds.length);
+      expect(json.pagination.isCandidateWindowLimited).toBe(false);
+    }
+  });
+
+  it("returns HTTP 400 for invalid remoteScope values", async () => {
+    const res = await getJobs(new NextRequest("http://localhost/api/jobs?remoteScope=ANYWHERE"));
+    expect(res.status).toBe(400);
+    expect(mockWithUserDb).not.toHaveBeenCalled();
+  });
+
+  it("composes remoteScope with country=India (excluding restricted/unknown) and default India-first market", async () => {
+    const scopeJobs = buildScopeFixtureJobs();
+    const setupMock = () =>
+      mockWithUserDb.mockImplementation(async (_uid, fn) =>
+        fn({
+          job: {
+            findMany: vi.fn().mockResolvedValue(scopeJobs),
+            count: vi.fn().mockResolvedValue(scopeJobs.length),
+          },
+          savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+          jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+          profile: { findUnique: vi.fn().mockResolvedValue(null) },
+        })
+      );
+
+    setupMock();
+    const indiaWorldwide = await (
+      await getJobs(new NextRequest("http://localhost/api/jobs?country=India&remoteScope=WORLDWIDE"))
+    ).json();
+    expect(indiaWorldwide.jobs.map((j: { id: string }) => j.id)).toEqual(["scope-worldwide"]);
+
+    setupMock();
+    const indiaRestricted = await (
+      await getJobs(
+        new NextRequest("http://localhost/api/jobs?country=India&remoteScope=COUNTRY_RESTRICTED")
+      )
+    ).json();
+    expect(indiaRestricted.jobs).toEqual([]);
+    expect(indiaRestricted.pagination.total).toBe(0);
+
+    setupMock();
+    const indiaUnknown = await (
+      await getJobs(
+        new NextRequest("http://localhost/api/jobs?country=India&remoteScope=REMOTE_UNKNOWN")
+      )
+    ).json();
+    expect(indiaUnknown.jobs).toEqual([]);
+
+    setupMock();
+    const defaultUnknown = await (
+      await getJobs(new NextRequest("http://localhost/api/jobs?remoteScope=REMOTE_UNKNOWN"))
+    ).json();
+    expect(defaultUnknown.jobs.map((j: { id: string }) => j.id)).toEqual(["scope-remote-unknown"]);
+  });
+
+  it("composes remoteScope with saved=true using authenticated user scoping", async () => {
+    const scopeJobs = [
+      makeDbJob("saved-ww", {
+        country: "Worldwide",
+        city: null,
+        location: "Remote - Worldwide",
+        workMode: "REMOTE",
+      }),
+    ];
+    const findManyMock = vi.fn().mockResolvedValue(scopeJobs);
+
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: {
+          findMany: findManyMock,
+          count: vi.fn().mockResolvedValue(1),
+        },
+        savedJob: { findMany: vi.fn().mockResolvedValue([{ jobId: "saved-ww" }]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const res = await getJobs(
+      new NextRequest(
+        `http://localhost/api/jobs?saved=true&remoteScope=WORLDWIDE&userId=${USER_B}`
+      )
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(["saved-ww"]);
+    expect(hasSavedByFilter(findManyMock.mock.calls[0]?.[0]?.where, USER_A)).toBe(true);
+    expect(hasSavedByFilter(findManyMock.mock.calls[0]?.[0]?.where, USER_B)).toBe(false);
+  });
+
+  it("sets isCandidateWindowLimited=true when needsInMemoryFilter and DB total exceeds 150", async () => {
+    const sample = [makeDbJob("j1")];
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: {
+          findMany: vi.fn().mockResolvedValue(sample),
+          count: vi.fn().mockResolvedValue(240),
+        },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const limitedRes = await (
+      await getJobs(new NextRequest("http://localhost/api/jobs?remoteScope=ONSITE_OR_HYBRID"))
+    ).json();
+    expect(limitedRes.pagination.isCandidateWindowLimited).toBe(true);
+
+    const unlimitedRes = await (
+      await getJobs(new NextRequest("http://localhost/api/jobs?sort=newest&techOnly=false"))
+    ).json();
+    expect(unlimitedRes.pagination.isCandidateWindowLimited).toBe(false);
+
+    // Exact boundary: 150 candidates -> false, 151 candidates -> true
+    mockWithUserDb.mockImplementationOnce(async (_uid, fn) =>
+      fn({
+        job: {
+          findMany: vi.fn().mockResolvedValue(sample),
+          count: vi.fn().mockResolvedValue(150),
+        },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+    const exact150Res = await (
+      await getJobs(new NextRequest("http://localhost/api/jobs?remoteScope=ONSITE_OR_HYBRID"))
+    ).json();
+    expect(exact150Res.pagination.isCandidateWindowLimited).toBe(false);
+
+    mockWithUserDb.mockImplementationOnce(async (_uid, fn) =>
+      fn({
+        job: {
+          findMany: vi.fn().mockResolvedValue(sample),
+          count: vi.fn().mockResolvedValue(151),
+        },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+    const exact151Res = await (
+      await getJobs(new NextRequest("http://localhost/api/jobs?remoteScope=ONSITE_OR_HYBRID"))
+    ).json();
+    expect(exact151Res.pagination.isCandidateWindowLimited).toBe(true);
   });
 });

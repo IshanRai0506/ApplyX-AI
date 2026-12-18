@@ -275,6 +275,8 @@ export async function GET(request: NextRequest) {
     "India";
   const defaultCity = data.profile?.preferences?.cities?.[0] || "";
 
+  const isCandidateWindowLimited = needsInMemoryFilter && data.total > 150;
+
   return NextResponse.json({
     jobs: enriched,
     marketDefaults: {
@@ -286,6 +288,7 @@ export async function GET(request: NextRequest) {
       limit,
       total: effectiveTotal,
       totalPages: Math.max(1, Math.ceil(effectiveTotal / limit)),
+      isCandidateWindowLimited,
     },
   });
 }
