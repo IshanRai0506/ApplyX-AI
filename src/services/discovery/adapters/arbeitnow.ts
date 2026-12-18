@@ -1,4 +1,5 @@
 import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
+import { parseSalaryInfo } from "@/lib/jobs/normalization";
 import { isSafeHttpUrl } from "@/lib/utils";
 import { detectAtsPlatform } from "@/services/applications/readiness";
 import {
@@ -46,6 +47,7 @@ export const arbeitnowAdapter: JobSourceAdapter = {
           const skills = (j.tags ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 20);
           const locInfo = classifyJobLocation(j.location, j.remote);
           const ats = detectAtsPlatform(j.url);
+          const salary = parseSalaryInfo(null);
 
           return {
             title: j.title.trim(),
@@ -56,10 +58,10 @@ export const arbeitnowAdapter: JobSourceAdapter = {
             workMode: j.remote ? "REMOTE" : "ONSITE",
             employmentType: inferEmploymentType(j.job_types?.join(" "), j.title),
             experienceLevel: inferExperienceLevel(j.title, cleanDesc),
-            salaryRange: null,
-            salaryMin: null,
-            salaryMax: null,
-            currency: "EUR",
+            salaryRange: salary.salaryRange,
+            salaryMin: salary.salaryMin,
+            salaryMax: salary.salaryMax,
+            currency: salary.currency,
             requiredSkills: skills,
             preferredSkills: [],
             skills,

@@ -1,4 +1,5 @@
 import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-category";
+import { parseSalaryInfo } from "@/lib/jobs/normalization";
 import { isSafeHttpUrl } from "@/lib/utils";
 import { detectAtsPlatform } from "@/services/applications/readiness";
 import {
@@ -54,6 +55,11 @@ export const remoteOkAdapter: JobSourceAdapter = {
           const ats = detectAtsPlatform(appUrl);
           const sMin = typeof j.salary_min === "number" && j.salary_min > 0 ? j.salary_min : null;
           const sMax = typeof j.salary_max === "number" && j.salary_max > 0 ? j.salary_max : null;
+          const salary = parseSalaryInfo(null, {
+            min: sMin,
+            max: sMax,
+            currency: sMin || sMax ? "USD" : null,
+          });
           const locInfo = classifyJobLocation(j.location || "Worldwide (Remote)", true);
 
           return {
@@ -65,10 +71,10 @@ export const remoteOkAdapter: JobSourceAdapter = {
             workMode: "REMOTE",
             employmentType: inferEmploymentType(undefined, j.position),
             experienceLevel: inferExperienceLevel(j.position!, cleanDesc),
-            salaryRange: sMin && sMax ? `$${sMin.toLocaleString()} - $${sMax.toLocaleString()}` : null,
-            salaryMin: sMin,
-            salaryMax: sMax,
-            currency: "USD",
+            salaryRange: salary.salaryRange,
+            salaryMin: salary.salaryMin,
+            salaryMax: salary.salaryMax,
+            currency: salary.currency,
             requiredSkills: skills,
             preferredSkills: [],
             skills,

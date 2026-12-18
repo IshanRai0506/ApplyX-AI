@@ -1,5 +1,10 @@
 import { prisma, withUserDb } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
+import {
+  computeCanonicalJobKey,
+  normalizeApplicationUrl,
+  normalizeJobTitle,
+} from "@/lib/jobs/normalization";
 import { calculateJobMatch } from "@/services/matching/matcher";
 import { remotiveAdapter } from "./adapters/remotive";
 import { arbeitnowAdapter } from "./adapters/arbeitnow";
@@ -35,32 +40,19 @@ export interface DiscoveryRunSummary {
   sourceStatuses: Record<string, { status: string; count: number; error?: string }>;
 }
 
-function normalizeApplicationUrl(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref"].forEach((p) =>
-      parsed.searchParams.delete(p)
-    );
-    return `${parsed.origin}${parsed.pathname}`.toLowerCase();
-  } catch {
-    return url.trim().toLowerCase();
-  }
-}
-
 export function deduplicateJobs(jobs: NormalizedJob[]): NormalizedJob[] {
   const seen = new Set<string>();
   const result: NormalizedJob[] = [];
   for (const job of jobs) {
     const key = `${job.source}:${job.sourceId}`;
-    const titleCompanyLocKey = `${job.title.trim().toLowerCase()}::${job.company.trim().toLowerCase()}::${(job.location ?? "").trim().toLowerCase()}`;
+    const canonicalKey = `canon:${computeCanonicalJobKey(job)}`;
     const normUrl = normalizeApplicationUrl(job.applicationUrl);
-    const urlTitleKey = normUrl ? `${normUrl}::${job.title.trim().toLowerCase()}` : null;
-    if (seen.has(key) || seen.has(titleCompanyLocKey) || (urlTitleKey && seen.has(urlTitleKey))) {
+    const urlTitleKey = normUrl ? `url:${normUrl}::${normalizeJobTitle(job.title)}` : null;
+    if (seen.has(key) || seen.has(canonicalKey) || (urlTitleKey && seen.has(urlTitleKey))) {
       continue;
     }
     seen.add(key);
-    seen.add(titleCompanyLocKey);
+    seen.add(canonicalKey);
     if (urlTitleKey) seen.add(urlTitleKey);
     result.push(job);
   }
@@ -116,25 +108,78 @@ export async function runWorldwideDiscovery(options: {
   const deduped = deduplicateJobs(collected);
   let newJobs = 0;
 
-  // Batch-fetch existing (source, sourceId) pairs to avoid N+1 existence checks
-  const existingKeys = new Set(
-    (
-      await prisma.job.findMany({
-        where: {
-          isPublic: true,
-          source: { in: Array.from(new Set(deduped.map((j) => j.source))) },
-        },
-        select: { source: true, sourceId: true },
-      })
-    ).map((j) => `${j.source}:${j.sourceId ?? ""}`)
-  );
+  // Batch-fetch recent active public jobs (bounded to protect serverless memory) for source-specific and canonical deduplication
+  const existingPublicJobs = await prisma.job.findMany({
+    where: {
+      isPublic: true,
+      isExpired: false,
+    },
+    orderBy: { lastVerifiedAt: "desc" },
+    take: 2000,
+    select: {
+      id: true,
+      source: true,
+      sourceId: true,
+      title: true,
+      company: true,
+      country: true,
+      city: true,
+      location: true,
+      workMode: true,
+      applicationUrl: true,
+    },
+  });
 
-  // Upsert normalized public jobs
+  const bySourceKey = new Map<string, string>();
+  const byCanonicalKey = new Map<string, string>();
+  const byUrlTitleKey = new Map<string, string>();
+
+  for (const existing of existingPublicJobs) {
+    if (existing.sourceId) {
+      bySourceKey.set(`${existing.source}:${existing.sourceId}`, existing.id);
+    }
+    byCanonicalKey.set(computeCanonicalJobKey(existing), existing.id);
+    const normUrl = normalizeApplicationUrl(existing.applicationUrl);
+    if (normUrl) {
+      byUrlTitleKey.set(`${normUrl}::${normalizeJobTitle(existing.title)}`, existing.id);
+    }
+  }
+
+  // Upsert or refresh normalized public jobs
   for (const job of deduped) {
     try {
-      const existed = existingKeys.has(`${job.source}:${job.sourceId}`);
+      const sourceKey = `${job.source}:${job.sourceId}`;
+      const canonicalKey = computeCanonicalJobKey(job);
+      const normUrl = normalizeApplicationUrl(job.applicationUrl);
+      const urlTitleKey = normUrl ? `${normUrl}::${normalizeJobTitle(job.title)}` : null;
 
-      await prisma.job.upsert({
+      const sameSourceId = bySourceKey.get(sourceKey);
+      const crossSourceId =
+        !sameSourceId
+          ? byCanonicalKey.get(canonicalKey) ?? (urlTitleKey ? byUrlTitleKey.get(urlTitleKey) : undefined)
+          : undefined;
+
+      if (crossSourceId) {
+        // Cross-source duplicate of an active public job: refresh without creating a duplicate row or overwriting source provenance
+        await prisma.job.update({
+          where: { id: crossSourceId },
+          data: {
+            lastVerifiedAt: new Date(),
+            isExpired: false,
+            ...(job.salaryRange
+              ? {
+                  salaryRange: job.salaryRange,
+                  salaryMin: job.salaryMin,
+                  salaryMax: job.salaryMax,
+                  currency: job.currency,
+                }
+              : {}),
+          },
+        });
+        continue;
+      }
+
+      const persisted = await prisma.job.upsert({
         where: { source_sourceId: { source: job.source, sourceId: job.sourceId } },
         update: {
           title: job.title,
@@ -189,21 +234,32 @@ export async function runWorldwideDiscovery(options: {
         },
       });
 
-      if (!existed) newJobs++;
+      if (!sameSourceId) {
+        newJobs++;
+        if (persisted?.id) {
+          bySourceKey.set(sourceKey, persisted.id);
+          byCanonicalKey.set(canonicalKey, persisted.id);
+          if (urlTitleKey) byUrlTitleKey.set(urlTitleKey, persisted.id);
+        }
+      }
     } catch {
       // Skip malformed individual job without aborting batch
     }
   }
 
-  // Mark expired or stale (>30 days unverified) public jobs
+  // Mark expired or stale (>30 days unverified) public jobs; never expire jobs from a source that failed in this run
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const failedSources = errors.map((e) => e.source);
   const expiredRes = await prisma.job.updateMany({
     where: {
       isPublic: true,
       isExpired: false,
       OR: [
         { expiresAt: { lt: new Date() } },
-        { lastVerifiedAt: { lt: thirtyDaysAgo } },
+        {
+          lastVerifiedAt: { lt: thirtyDaysAgo },
+          ...(failedSources.length > 0 ? { source: { notIn: failedSources } } : {}),
+        },
       ],
     },
     data: { isExpired: true },

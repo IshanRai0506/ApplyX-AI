@@ -69,7 +69,7 @@ export const greenhouseAdapter: JobSourceAdapter = {
             salaryRange: null,
             salaryMin: null,
             salaryMax: null,
-            currency: locInfo.country === "India" ? "INR" : "USD",
+            currency: null,
             requiredSkills: [],
             preferredSkills: [],
             skills: [],
@@ -111,11 +111,12 @@ export const leverAdapter: JobSourceAdapter = {
           if (!isSafeHttpUrl(j.hostedUrl)) continue;
           const desc = stripHtml(j.descriptionPlain || j.description || j.text);
           const loc = j.categories?.location || null;
+          const locInfo = classifyJobLocation(loc, Boolean(loc?.toLowerCase().includes("remote")));
           results.push({
             title: j.text.trim(),
             company,
-            country: loc?.split(",").pop()?.trim() || null,
-            city: loc?.split(",")[0]?.trim() || null,
+            country: locInfo.country,
+            city: locInfo.city,
             location: loc,
             workMode: loc?.toLowerCase().includes("remote") ? "REMOTE" : null,
             employmentType: inferEmploymentType(j.categories?.commitment, j.text),
@@ -123,7 +124,7 @@ export const leverAdapter: JobSourceAdapter = {
             salaryRange: null,
             salaryMin: null,
             salaryMax: null,
-            currency: "USD",
+            currency: null,
             requiredSkills: [],
             preferredSkills: [],
             skills: [],
@@ -179,11 +180,12 @@ export const ashbyAdapter: JobSourceAdapter = {
           if (!url) continue;
           const desc = stripHtml(j.descriptionPlain || j.descriptionHtml || j.title);
           const loc = j.location || null;
+          const locInfo = classifyJobLocation(loc, Boolean(j.isRemote || loc?.toLowerCase().includes("remote")));
           results.push({
             title: j.title.trim(),
             company: board,
-            country: loc?.split(",").pop()?.trim() || null,
-            city: loc?.split(",")[0]?.trim() || null,
+            country: locInfo.country,
+            city: locInfo.city,
             location: loc,
             workMode: j.isRemote || loc?.toLowerCase().includes("remote") ? "REMOTE" : null,
             employmentType: inferEmploymentType(j.employmentType, j.title),
@@ -191,7 +193,7 @@ export const ashbyAdapter: JobSourceAdapter = {
             salaryRange: null,
             salaryMin: null,
             salaryMax: null,
-            currency: "USD",
+            currency: null,
             requiredSkills: [],
             preferredSkills: [],
             skills: [],
@@ -247,11 +249,12 @@ export const workableAdapter: JobSourceAdapter = {
           if (!url) continue;
           const desc = stripHtml(j.description || j.title);
           const loc = [j.city, j.country].filter(Boolean).join(", ") || null;
+          const locInfo = classifyJobLocation(loc, Boolean(j.telecommuting));
           results.push({
             title: j.title.trim(),
             company: account,
-            country: j.country || null,
-            city: j.city || null,
+            country: locInfo.country ?? (j.country || null),
+            city: locInfo.city ?? (j.city || null),
             location: loc,
             workMode: j.telecommuting ? "REMOTE" : null,
             employmentType: inferEmploymentType(j.employment_type, j.title),
@@ -259,7 +262,7 @@ export const workableAdapter: JobSourceAdapter = {
             salaryRange: null,
             salaryMin: null,
             salaryMax: null,
-            currency: "USD",
+            currency: null,
             requiredSkills: [],
             preferredSkills: [],
             skills: [],
@@ -310,11 +313,12 @@ export const smartRecruitersAdapter: JobSourceAdapter = {
         for (const j of (data.content ?? []).slice(0, 20)) {
           const url = `https://jobs.smartrecruiters.com/${company}/${j.id}`;
           const loc = [j.location?.city, j.location?.country].filter(Boolean).join(", ") || null;
+          const locInfo = classifyJobLocation(loc, Boolean(j.location?.remote));
           results.push({
             title: j.name.trim(),
             company,
-            country: j.location?.country || null,
-            city: j.location?.city || null,
+            country: locInfo.country ?? (j.location?.country || null),
+            city: locInfo.city ?? (j.location?.city || null),
             location: loc,
             workMode: j.location?.remote ? "REMOTE" : null,
             employmentType: inferEmploymentType(j.typeOfEmployment?.label, j.name),
@@ -322,7 +326,7 @@ export const smartRecruitersAdapter: JobSourceAdapter = {
             salaryRange: null,
             salaryMin: null,
             salaryMax: null,
-            currency: "USD",
+            currency: null,
             requiredSkills: [],
             preferredSkills: [],
             skills: [],
