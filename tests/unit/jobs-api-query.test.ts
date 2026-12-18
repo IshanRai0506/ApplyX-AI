@@ -194,3 +194,208 @@ describe("Stage 7E-B — /api/jobs saved-job filtering & scoped auxiliary reads"
     expect(mockWithUserDb).not.toHaveBeenCalled();
   });
 });
+
+describe("Stage 7E-C — India-First Default Discovery Behavior", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRequireApiUser.mockResolvedValue({ user: { id: USER_A }, errorResponse: null });
+  });
+
+  it("includes both Indian and international jobs in default market (country omitted/empty/all) and orders India onsite/hybrid > India remote > Worldwide > Remote unknown > US-only, even when US job is fresher", async () => {
+    const now = new Date();
+    const tenDaysAgo = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000);
+    const oneDayAgo = new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000);
+
+    const mockJobs = [
+      makeDbJob("us-fresher-1d", {
+        country: "USA",
+        city: null,
+        location: "Remote, US Only",
+        workMode: "REMOTE",
+        postedAt: oneDayAgo,
+      }),
+      makeDbJob("remote-unknown-1d", {
+        country: null,
+        city: null,
+        location: "Remote",
+        workMode: "REMOTE",
+        postedAt: oneDayAgo,
+      }),
+      makeDbJob("worldwide-10d", {
+        country: "Worldwide",
+        city: null,
+        location: "Remote - Worldwide",
+        workMode: "REMOTE",
+        postedAt: tenDaysAgo,
+      }),
+      makeDbJob("india-remote-10d", {
+        country: "India",
+        city: "Pune",
+        location: "Remote, Pune, India",
+        workMode: "REMOTE",
+        postedAt: tenDaysAgo,
+      }),
+      makeDbJob("india-onsite-10d", {
+        country: "India",
+        city: "Bengaluru",
+        location: "Bengaluru, India",
+        workMode: "ONSITE",
+        postedAt: tenDaysAgo,
+      }),
+    ];
+
+    const findManyMock = vi.fn().mockResolvedValue(mockJobs);
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: findManyMock, count: vi.fn().mockResolvedValue(mockJobs.length) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: {
+          findMany: vi.fn().mockResolvedValue([
+            { jobId: "us-fresher-1d", overallScore: 99 },
+            { jobId: "india-onsite-10d", overallScore: 70 },
+          ]),
+        },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    for (const url of [
+      "http://localhost/api/jobs?sort=best_match",
+      "http://localhost/api/jobs?country=&sort=best_match",
+      "http://localhost/api/jobs?country=all&sort=best_match",
+    ]) {
+      const res = await getJobs(new NextRequest(url));
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.jobs.map((j: { id: string }) => j.id)).toEqual([
+        "india-onsite-10d",
+        "india-remote-10d",
+        "worldwide-10d",
+        "remote-unknown-1d",
+        "us-fresher-1d",
+      ]);
+      expect(json.jobs.map((j: { indiaEligibilityTier: number }) => j.indiaEligibilityTier)).toEqual([
+        0, 1, 2, 3, 4,
+      ]);
+    }
+  });
+
+  it("uses the 150-job candidate window for techOnly=false default-market best_match requests", async () => {
+    const findManyMock = vi.fn().mockResolvedValue([makeDbJob("j1")]);
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: findManyMock, count: vi.fn().mockResolvedValue(1) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const res = await getJobs(
+      new NextRequest("http://localhost/api/jobs?techOnly=false&sort=best_match&page=2&limit=24")
+    );
+    expect(res.status).toBe(200);
+    expect(findManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skip: 0,
+        take: 150,
+      })
+    );
+  });
+
+  it("preserves explicit country=India exclusion of ambiguous and country-restricted jobs", async () => {
+    const mockJobs = [
+      makeDbJob("india-onsite", { country: "India", location: "Bengaluru, India", workMode: "ONSITE" }),
+      makeDbJob("worldwide", { country: "Worldwide", location: "Remote Worldwide", workMode: "REMOTE" }),
+      makeDbJob("remote-unknown", { country: null, location: "Remote", workMode: "REMOTE" }),
+      makeDbJob("us-only", { country: "USA", location: "Remote, US Only", workMode: "REMOTE" }),
+    ];
+
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: vi.fn().mockResolvedValue(mockJobs), count: vi.fn().mockResolvedValue(4) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const res = await getJobs(new NextRequest("http://localhost/api/jobs?country=India&sort=best_match"));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(["india-onsite", "worldwide"]);
+  });
+
+  it("retains existing query and pagination behavior for explicit non-India country (USA)", async () => {
+    const usaJob = makeDbJob("usa-1", { country: "USA", city: "Austin", location: "Austin, TX" });
+    const findManyMock = vi.fn().mockResolvedValue([usaJob]);
+
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: findManyMock, count: vi.fn().mockResolvedValue(30) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const res = await getJobs(
+      new NextRequest("http://localhost/api/jobs?country=USA&sort=best_match&page=2&limit=12")
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(["usa-1"]);
+    expect(json.pagination).toEqual({
+      page: 2,
+      limit: 12,
+      total: 30,
+      totalPages: 3,
+    });
+    expect(findManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skip: 12,
+        take: 12,
+      })
+    );
+  });
+
+  it("composes saved=true cleanly with default-market India-first sorting", async () => {
+    const savedUs = makeDbJob("saved-us", { country: "USA", location: "Remote, US Only", workMode: "REMOTE" });
+    const savedIndia = makeDbJob("saved-india", { country: "India", location: "Mumbai, India", workMode: "ONSITE" });
+
+    const findManyMock = vi.fn().mockResolvedValue([savedUs, savedIndia]);
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: findManyMock, count: vi.fn().mockResolvedValue(2) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([{ jobId: "saved-us" }, { jobId: "saved-india" }]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const res = await getJobs(new NextRequest("http://localhost/api/jobs?saved=true&sort=best_match"));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(["saved-india", "saved-us"]);
+    expect(hasSavedByFilter(findManyMock.mock.calls[0]?.[0]?.where, USER_A)).toBe(true);
+  });
+
+  it("returns international jobs cleanly when no India-eligible jobs exist", async () => {
+    const ukJob = makeDbJob("uk-1", { country: "UK", city: "London", location: "London, UK", workMode: "HYBRID" });
+    const usJob = makeDbJob("us-1", { country: "USA", city: "New York", location: "New York, NY", workMode: "ONSITE" });
+
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: vi.fn().mockResolvedValue([ukJob, usJob]), count: vi.fn().mockResolvedValue(2) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const res = await getJobs(new NextRequest("http://localhost/api/jobs?sort=best_match"));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(["uk-1", "us-1"]);
+  });
+});

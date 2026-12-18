@@ -125,12 +125,17 @@ export async function GET(request: NextRequest) {
 
   const skip = (page - 1) * limit;
 
+  const normalizedCountry = country?.trim().toLowerCase();
+  const isDefaultIndiaFirstMarket = !normalizedCountry || normalizedCountry === "all";
+  const isDefaultIndiaFirstBestMatch = isDefaultIndiaFirstMarket && sort === "best_match";
+
   const needsInMemoryFilter = Boolean(
     category ||
       experienceBucket ||
       remoteScope ||
       techOnly ||
-      (country && country.toLowerCase() === "india")
+      normalizedCountry === "india" ||
+      isDefaultIndiaFirstBestMatch
   );
 
   const data = await withUserDb(auth.user.id, async (tx) => {
@@ -235,6 +240,13 @@ export async function GET(request: NextRequest) {
   const effectiveTotal = needsInMemoryFilter ? enriched.length : data.total;
   if (sort === "best_match") {
     enriched.sort((a, b) => {
+      if (isDefaultIndiaFirstBestMatch) {
+        if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
+          return a.indiaEligibilityTier - b.indiaEligibilityTier;
+        }
+        if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
+        return (b.matchScore ?? -1) - (a.matchScore ?? -1);
+      }
       if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
       if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
         return a.indiaEligibilityTier - b.indiaEligibilityTier;
