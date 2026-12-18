@@ -71,6 +71,7 @@ export async function GET(request: NextRequest) {
     andConditions.push({
       OR: [
         { country: { contains: "India", mode: "insensitive" } },
+        { country: { equals: "Worldwide", mode: "insensitive" } },
         ...INDIA_CITIES.map((c) => ({ location: { contains: c, mode: "insensitive" as const } })),
         ...INDIA_CITIES.map((c) => ({ city: { contains: c, mode: "insensitive" as const } })),
       ],
@@ -118,7 +119,13 @@ export async function GET(request: NextRequest) {
 
   const skip = (page - 1) * limit;
 
-  const needsInMemoryFilter = Boolean(category || experienceBucket || remoteScope || techOnly);
+  const needsInMemoryFilter = Boolean(
+    category ||
+      experienceBucket ||
+      remoteScope ||
+      techOnly ||
+      (country && country.toLowerCase() === "india")
+  );
 
   const data = await withUserDb(auth.user.id, async (tx) => {
     const [jobs, total, savedIds, matches, profile] = await Promise.all([
@@ -168,6 +175,17 @@ export async function GET(request: NextRequest) {
     const recency = getRecencyInfo(j.postedAt);
     const locInfo = classifyJobLocation(j.location || j.country, j.workMode === "REMOTE");
     const inferredCategory = inferJobCategory(j.title, j.description, j.employmentType);
+    const indiaEligibilityTier =
+      locInfo.remoteScope === "ONSITE_OR_HYBRID" && locInfo.country === "India"
+        ? 0
+        : locInfo.remoteScope === "INDIA_REMOTE"
+        ? 1
+        : locInfo.remoteScope === "WORLDWIDE"
+        ? 2
+        : locInfo.remoteScope === "REMOTE_UNKNOWN"
+        ? 3
+        : 4;
+
     return {
       ...j,
       isSaved: savedSet.has(j.id),
@@ -175,11 +193,19 @@ export async function GET(request: NextRequest) {
       ageCategory: recency.ageCategory,
       recencyTier: recency.tier,
       remoteScope: locInfo.remoteScope,
+      indiaEligibilityTier,
       category: inferredCategory,
       lastVerifiedAt: j.lastVerifiedAt ?? j.updatedAt,
     };
   });
 
+  if (country && country.toLowerCase() === "india") {
+    enriched = enriched.filter(
+      (j) =>
+        j.indiaEligibilityTier <= 2 ||
+        (j.country?.toLowerCase() === "india" && j.remoteScope !== "REMOTE_UNKNOWN")
+    );
+  }
   if (category) {
     enriched = enriched.filter((j) => j.category === category);
   }
@@ -194,15 +220,17 @@ export async function GET(request: NextRequest) {
   }
 
   const effectiveTotal = needsInMemoryFilter ? enriched.length : data.total;
-  if (needsInMemoryFilter) {
-    enriched = enriched.slice(skip, skip + limit);
-  }
-
   if (sort === "best_match") {
     enriched.sort((a, b) => {
       if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
+      if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
+        return a.indiaEligibilityTier - b.indiaEligibilityTier;
+      }
       return (b.matchScore ?? -1) - (a.matchScore ?? -1);
     });
+  }
+  if (needsInMemoryFilter) {
+    enriched = enriched.slice(skip, skip + limit);
   }
 
   const defaultCountry =

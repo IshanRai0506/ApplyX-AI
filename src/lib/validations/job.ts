@@ -28,7 +28,9 @@ export const jobFilterSchema = z.object({
   location: z.string().trim().max(120).optional(),
   source: z.string().trim().max(40).optional(),
   workMode: workModeEnum.optional(),
-  remoteScope: z.enum(["WORLDWIDE", "INDIA_REMOTE", "COUNTRY_RESTRICTED", "ONSITE_OR_HYBRID"]).optional(),
+  remoteScope: z
+    .enum(["WORLDWIDE", "INDIA_REMOTE", "COUNTRY_RESTRICTED", "REMOTE_UNKNOWN", "ONSITE_OR_HYBRID"])
+    .optional(),
   employmentType: employmentTypeEnum.optional(),
   experienceLevel: z.string().trim().max(40).optional(),
   experienceBucket: z.enum(["INTERNSHIP", "FRESHER", "0_1", "1_2", "2_3", "3_5", "5_PLUS"]).optional(),

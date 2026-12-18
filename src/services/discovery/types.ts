@@ -45,12 +45,77 @@ export function inferExperienceLevel(
   title: string,
   description = ""
 ): "INTERN" | "ENTRY" | "MID" | "SENIOR" | "LEAD" | null {
-  const text = `${title} ${description.slice(0, 400)}`.toLowerCase();
-  if (/\bintern\b|\binternship\b/.test(text)) return "INTERN";
-  if (/\bjunior\b|\bentry\b|\bgraduate\b|\bfresher\b|\bnew grad\b/.test(text)) return "ENTRY";
-  if (/\bstaff\b|\bprincipal\b|\blead\b|\barchitect\b/.test(text)) return "LEAD";
-  if (/\bsenior\b|\bsr\.\b/.test(text)) return "SENIOR";
-  return "MID";
+  const t = title.toLowerCase();
+  const d = description.slice(0, 1200).toLowerCase();
+
+  // 1. Explicit title-level internship / co-op
+  if (/\b(intern|internship|summer\s+intern|winter\s+intern|co-?op)\b/.test(t)) {
+    return "INTERN";
+  }
+
+  // 2. Explicit title-level lead / principal / staff
+  if (/\b(staff|principal|lead|architect|head\s+of|director|vp)\b/.test(t)) {
+    return "LEAD";
+  }
+
+  // 3. Explicit title-level senior (including SDE-2/3, SDE-II/III, Software Engineer II/III)
+  if (
+    /\b(senior|sr\.?|sde[-\s]?[234]\b(?!\d)|sde[-\s]?ii+\b|software\s+engineer\s+(?:ii+|iii|[234])\b(?!\d))\b/.test(
+      t
+    )
+  ) {
+    return "SENIOR";
+  }
+
+  // 4. Explicit title-level entry / fresher / graduate (preventing SDE-10 matching SDE-1)
+  const isTitleEntry =
+    /\b(junior|jr\.?|entry[- ]?level|new\s+grad|fresher|trainee)\b/.test(t) ||
+    /\b(graduate\s+engineer\s+trainee|graduate\s+trainee|graduate\s+software\s+engineer|graduate\s+developer|\(get\))\b/.test(
+      t
+    ) ||
+    /\b(sde[-\s]?1\b(?!\d)|sde[-\s]?i\b(?!i)|software\s+engineer\s+1\b(?!\d)|software\s+engineer\s+i\b(?!i))\b/.test(
+      t
+    ) ||
+    /\bassociate\s+(?:software|systems?|cloud|data|qa|test|ml|ai|product)?\s*(?:engineer|developer|analyst)\b|\bassociate\s+sde\b/.test(
+      t
+    );
+
+  // Conservative conflict check: if title says entry-level but JD explicitly demands 5+ years, treat as unknown
+  if (isTitleEntry) {
+    if (/\b([5-9]|1[0-9])\+?\s*years?\s+(?:of\s+)?experience\b/.test(d)) {
+      return null;
+    }
+    return "ENTRY";
+  }
+
+  // 5. Explicit title-level mid
+  if (/\b(mid[- ]?level|intermediate)\b/.test(t)) {
+    return "MID";
+  }
+
+  // 6. Description-level experience extraction when title is neutral
+  if (
+    /\b(0\s*years|0\s*[-–to]+\s*1\s*years?|1\s*year\s*or\s*less|up\s*to\s*1\s*year|0\s*[-–to]+\s*2\s*years?|1\s*[-–to]+\s*2\s*years?|freshers?\s*(?:welcome|eligible|can\s+apply)|for\s+freshers?)\b/.test(
+      d
+    )
+  ) {
+    return "ENTRY";
+  }
+
+  if (/\binternship\b/.test(d) && /\b(stipend|pursuing|undergraduate|final\s+year)\b/.test(d)) {
+    return "INTERN";
+  }
+
+  if (/\b([5-9]|1[0-9])\+?\s*years?\s+(?:of\s+)?experience\b/.test(d)) {
+    return "SENIOR";
+  }
+
+  if (/\b([2-4])\s*[-–to]+\s*([3-5])\+?\s*years?\s+(?:of\s+)?experience\b/.test(d)) {
+    return "MID";
+  }
+
+  // Unknown experience should remain null rather than assuming MID or ENTRY
+  return null;
 }
 
 export function inferEmploymentType(raw: string | null | undefined, title = ""): EmploymentType {

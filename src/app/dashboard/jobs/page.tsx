@@ -53,7 +53,7 @@ interface JobItem {
   postedAt?: string | null;
   lastVerifiedAt?: string | null;
   ageCategory?: "RECENT_7D" | "RECENT_14D" | "OLDER" | "UNKNOWN";
-  remoteScope?: "WORLDWIDE" | "INDIA_REMOTE" | "COUNTRY_RESTRICTED" | "ONSITE_OR_HYBRID";
+  remoteScope?: "WORLDWIDE" | "INDIA_REMOTE" | "COUNTRY_RESTRICTED" | "REMOTE_UNKNOWN" | "ONSITE_OR_HYBRID";
   category?: string;
   skills: string[];
   isSaved: boolean;
@@ -64,6 +64,7 @@ function formatRemoteScopeLabel(scope?: JobItem["remoteScope"]): string | null {
   if (scope === "WORLDWIDE") return "Remote Worldwide";
   if (scope === "INDIA_REMOTE") return "Remote (India)";
   if (scope === "COUNTRY_RESTRICTED") return "Remote (Country Restricted)";
+  if (scope === "REMOTE_UNKNOWN") return "Remote (Eligibility Unspecified)";
   return null;
 }
 
