@@ -137,6 +137,8 @@ function JobsPageContent() {
   const [showAdd, setShowAdd] = useState(false);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const discoveryAbortRef = useRef<AbortController | null>(null);
+  const jobsAbortRef = useRef<AbortController | null>(null);
+  const jobsRequestSeqRef = useRef(0);
 
   useEffect(() => {
     setSavedOnly(searchParams.get("saved") === "true");
@@ -151,6 +153,11 @@ function JobsPageContent() {
   const [newDesc, setNewDesc] = useState("");
 
   const loadJobs = useCallback(async () => {
+    jobsAbortRef.current?.abort();
+    const controller = new AbortController();
+    jobsAbortRef.current = controller;
+    const reqSeq = ++jobsRequestSeqRef.current;
+
     setLoadingJobs(true);
     try {
       const params = new URLSearchParams();
@@ -169,28 +176,49 @@ function JobsPageContent() {
       params.set("limit", "24");
 
       const [jobsRes, statusRes] = await Promise.all([
-        fetch(`/api/jobs?${params.toString()}`),
-        fetch("/api/discovery/status"),
+        fetch(`/api/jobs?${params.toString()}`, { signal: controller.signal }),
+        fetch("/api/discovery/status", { signal: controller.signal }),
       ]);
+
+      if (controller.signal.aborted || reqSeq !== jobsRequestSeqRef.current) {
+        return;
+      }
 
       if (jobsRes.ok) {
         const data = await jobsRes.json();
+        if (controller.signal.aborted || reqSeq !== jobsRequestSeqRef.current) return;
         const rawJobs: JobItem[] = data.jobs ?? [];
         setJobs(savedOnly ? rawJobs.filter((j) => j.isSaved) : rawJobs);
         setTotalPages(data.pagination?.totalPages ?? 1);
       }
       if (statusRes.ok) {
         const sData = await statusRes.json();
+        if (controller.signal.aborted || reqSeq !== jobsRequestSeqRef.current) return;
         setDiscovery(sData);
       }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
     } finally {
-      setLoadingJobs(false);
+      if (reqSeq === jobsRequestSeqRef.current) {
+        setLoadingJobs(false);
+      }
+      if (jobsAbortRef.current === controller) {
+        jobsAbortRef.current = null;
+      }
     }
   }, [q, country, city, category, experienceBucket, workMode, employmentType, freshness, techOnly, savedOnly, sort, page]);
 
   useEffect(() => {
     loadJobs();
   }, [loadJobs]);
+
+  useEffect(() => {
+    return () => {
+      jobsAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleRefreshDiscovery = async () => {
     discoveryAbortRef.current?.abort();
@@ -551,7 +579,10 @@ function JobsPageContent() {
             />
             <Select
               value={sort}
-              onChange={(e) => setSort(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setSort(e.target.value);
+              }}
               options={[
                 { value: "best_match", label: "Sort: Best Match & Recency" },
                 { value: "newest", label: "Sort: Latest Jobs" },

@@ -112,7 +112,7 @@ export async function GET(request: NextRequest) {
     ...(skill ? { skills: { has: skill } } : {}),
   };
 
-  const orderBy: Prisma.JobOrderByWithRelationInput =
+  const primaryOrderBy: Prisma.JobOrderByWithRelationInput =
     sort === "deadline" || sort === "closing_soon"
       ? { deadlineAt: "asc" }
       : sort === "salary"
@@ -122,6 +122,10 @@ export async function GET(request: NextRequest) {
       : sort === "title"
       ? { title: "asc" }
       : { createdAt: "desc" };
+  const orderBy: Prisma.JobOrderByWithRelationInput[] = [
+    primaryOrderBy,
+    { id: "asc" },
+  ];
 
   const skip = (page - 1) * limit;
 
@@ -135,7 +139,7 @@ export async function GET(request: NextRequest) {
       remoteScope ||
       techOnly ||
       normalizedCountry === "india" ||
-      isDefaultIndiaFirstBestMatch
+      sort === "best_match"
   );
 
   const data = await withUserDb(auth.user.id, async (tx) => {
@@ -239,19 +243,26 @@ export async function GET(request: NextRequest) {
 
   const effectiveTotal = needsInMemoryFilter ? enriched.length : data.total;
   if (sort === "best_match") {
+    const getSortTimestamp = (j: { postedAt: Date | null; createdAt: Date }) =>
+      (j.postedAt ?? j.createdAt).getTime();
+
     enriched.sort((a, b) => {
       if (isDefaultIndiaFirstBestMatch) {
         if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
           return a.indiaEligibilityTier - b.indiaEligibilityTier;
         }
         if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
-        return (b.matchScore ?? -1) - (a.matchScore ?? -1);
+      } else {
+        if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
+        if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
+          return a.indiaEligibilityTier - b.indiaEligibilityTier;
+        }
       }
-      if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
-      if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
-        return a.indiaEligibilityTier - b.indiaEligibilityTier;
-      }
-      return (b.matchScore ?? -1) - (a.matchScore ?? -1);
+      const scoreDiff = (b.matchScore ?? -1) - (a.matchScore ?? -1);
+      if (scoreDiff !== 0) return scoreDiff;
+      const timeDiff = getSortTimestamp(b) - getSortTimestamp(a);
+      if (timeDiff !== 0) return timeDiff;
+      return a.id.localeCompare(b.id);
     });
   }
   if (needsInMemoryFilter) {

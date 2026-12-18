@@ -326,7 +326,7 @@ describe("Stage 7E-C — India-First Default Discovery Behavior", () => {
     expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(["india-onsite", "worldwide"]);
   });
 
-  it("retains existing query and pagination behavior for explicit non-India country (USA)", async () => {
+  it("retains DB pagination behavior for explicit non-India country (USA) on non-best_match sorts", async () => {
     const usaJob = makeDbJob("usa-1", { country: "USA", city: "Austin", location: "Austin, TX" });
     const findManyMock = vi.fn().mockResolvedValue([usaJob]);
 
@@ -340,7 +340,7 @@ describe("Stage 7E-C — India-First Default Discovery Behavior", () => {
     );
 
     const res = await getJobs(
-      new NextRequest("http://localhost/api/jobs?country=USA&sort=best_match&page=2&limit=12")
+      new NextRequest("http://localhost/api/jobs?country=USA&sort=newest&page=2&limit=12")
     );
     expect(res.status).toBe(200);
     const json = await res.json();
@@ -353,6 +353,7 @@ describe("Stage 7E-C — India-First Default Discovery Behavior", () => {
     });
     expect(findManyMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         skip: 12,
         take: 12,
       })
@@ -397,5 +398,144 @@ describe("Stage 7E-C — India-First Default Discovery Behavior", () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.jobs.map((j: { id: string }) => j.id)).toEqual(["uk-1", "us-1"]);
+  });
+});
+
+describe("Stage 7E-D — Best-Match Ranking, Pagination & Deterministic Ordering", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRequireApiUser.mockResolvedValue({ user: { id: USER_A }, errorResponse: null });
+  });
+
+  it("ranks explicit USA best_match across the 150-job candidate window before multi-page slicing with no duplicates", async () => {
+    const now = new Date();
+    const usaJobs = [
+      makeDbJob("usa-low-1", { country: "USA", location: "Austin, TX", postedAt: now }),
+      makeDbJob("usa-mid-2", { country: "USA", location: "New York, NY", postedAt: now }),
+      makeDbJob("usa-top-3", { country: "USA", location: "San Francisco, CA", postedAt: now }),
+      makeDbJob("usa-high-4", { country: "USA", location: "Seattle, WA", postedAt: now }),
+      makeDbJob("usa-zero-5", { country: "USA", location: "Boston, MA", postedAt: now }),
+    ];
+
+    const findManyMock = vi.fn().mockResolvedValue(usaJobs);
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: findManyMock, count: vi.fn().mockResolvedValue(5) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: {
+          findMany: vi.fn().mockResolvedValue([
+            { jobId: "usa-low-1", overallScore: 20 },
+            { jobId: "usa-mid-2", overallScore: 55 },
+            { jobId: "usa-top-3", overallScore: 95 },
+            { jobId: "usa-high-4", overallScore: 80 },
+          ]),
+        },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const page1Res = await getJobs(
+      new NextRequest("http://localhost/api/jobs?country=USA&techOnly=false&sort=best_match&page=1&limit=2")
+    );
+    const page2Res = await getJobs(
+      new NextRequest("http://localhost/api/jobs?country=USA&techOnly=false&sort=best_match&page=2&limit=2")
+    );
+    const page3Res = await getJobs(
+      new NextRequest("http://localhost/api/jobs?country=USA&techOnly=false&sort=best_match&page=3&limit=2")
+    );
+
+    expect(findManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skip: 0,
+        take: 150,
+      })
+    );
+
+    const p1 = await page1Res.json();
+    const p2 = await page2Res.json();
+    const p3 = await page3Res.json();
+
+    expect(p1.jobs.map((j: { id: string }) => j.id)).toEqual(["usa-top-3", "usa-high-4"]);
+    expect(p2.jobs.map((j: { id: string }) => j.id)).toEqual(["usa-mid-2", "usa-low-1"]);
+    expect(p3.jobs.map((j: { id: string }) => j.id)).toEqual(["usa-zero-5"]);
+    expect(p1.pagination).toEqual({ page: 1, limit: 2, total: 5, totalPages: 3 });
+
+    const allIds = [...p1.jobs, ...p2.jobs, ...p3.jobs].map((j: { id: string }) => j.id);
+    expect(new Set(allIds).size).toBe(5);
+  });
+
+  it("breaks equal eligibility/recency/matchScore ties deterministically by (postedAt ?? createdAt) desc, then id asc", async () => {
+    const now = new Date("2026-12-18T12:00:00.000Z");
+    const olderSameBucket = new Date("2026-12-16T12:00:00.000Z");
+    const newerSameBucket = new Date("2026-12-17T12:00:00.000Z");
+
+    // All three are India onsite (tier 0), within 7 days (recencyTier 0), and equal matchScore (80)
+    const mockJobs = [
+      makeDbJob("job-b", {
+        postedAt: newerSameBucket,
+        createdAt: now,
+      }),
+      makeDbJob("job-older", {
+        postedAt: olderSameBucket,
+        createdAt: now,
+      }),
+      makeDbJob("job-a", {
+        postedAt: newerSameBucket,
+        createdAt: now,
+      }),
+    ];
+
+    mockWithUserDb.mockImplementation(async (_uid, fn) =>
+      fn({
+        job: { findMany: vi.fn().mockResolvedValue(mockJobs), count: vi.fn().mockResolvedValue(3) },
+        savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+        jobMatch: {
+          findMany: vi.fn().mockResolvedValue([
+            { jobId: "job-b", overallScore: 80 },
+            { jobId: "job-older", overallScore: 80 },
+            { jobId: "job-a", overallScore: 80 },
+          ]),
+        },
+        profile: { findUnique: vi.fn().mockResolvedValue(null) },
+      })
+    );
+
+    const res = await getJobs(new NextRequest("http://localhost/api/jobs?sort=best_match"));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.jobs.map((j: { id: string }) => j.id)).toEqual([
+      "job-a",
+      "job-b",
+      "job-older",
+    ]);
+  });
+
+  it("includes secondary { id: 'asc' } database ordering for newest, salary, remote, and closing_soon modes", async () => {
+    const cases: Array<[string, Record<string, string>]> = [
+      ["newest", { createdAt: "desc" }],
+      ["salary", { salaryMax: "desc" }],
+      ["remote", { workMode: "asc" }],
+      ["closing_soon", { deadlineAt: "asc" }],
+    ];
+
+    for (const [sortMode, expectedPrimary] of cases) {
+      const findManyMock = vi.fn().mockResolvedValue([]);
+      mockWithUserDb.mockImplementation(async (_uid, fn) =>
+        fn({
+          job: { findMany: findManyMock, count: vi.fn().mockResolvedValue(0) },
+          savedJob: { findMany: vi.fn().mockResolvedValue([]) },
+          jobMatch: { findMany: vi.fn().mockResolvedValue([]) },
+          profile: { findUnique: vi.fn().mockResolvedValue(null) },
+        })
+      );
+
+      const res = await getJobs(new NextRequest(`http://localhost/api/jobs?sort=${sortMode}`));
+      expect(res.status).toBe(200);
+      expect(findManyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [expectedPrimary, { id: "asc" }],
+        })
+      );
+    }
   });
 });
