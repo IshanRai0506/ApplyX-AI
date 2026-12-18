@@ -42,6 +42,7 @@ export async function GET(request: NextRequest) {
     experienceBucket,
     category,
     techOnly,
+    saved,
     skill,
     freshness,
     sort,
@@ -93,6 +94,11 @@ export async function GET(request: NextRequest) {
       ],
     });
   }
+  if (saved === true) {
+    andConditions.push({
+      savedBy: { some: { userId: auth.user.id } },
+    });
+  }
 
   const where: Prisma.JobWhereInput = {
     isExpired: false,
@@ -128,7 +134,7 @@ export async function GET(request: NextRequest) {
   );
 
   const data = await withUserDb(auth.user.id, async (tx) => {
-    const [jobs, total, savedIds, matches, profile] = await Promise.all([
+    const [jobs, total, profile] = await Promise.all([
       tx.job.findMany({
         where,
         orderBy,
@@ -136,14 +142,6 @@ export async function GET(request: NextRequest) {
         take: needsInMemoryFilter ? 150 : limit,
       }),
       tx.job.count({ where }),
-      tx.savedJob.findMany({
-        where: { userId: auth.user.id },
-        select: { jobId: true },
-      }),
-      tx.jobMatch.findMany({
-        where: { userId: auth.user.id },
-        select: { jobId: true, overallScore: true },
-      }),
       tx.profile.findUnique({
         where: { userId: auth.user.id },
         select: {
@@ -152,6 +150,21 @@ export async function GET(request: NextRequest) {
         },
       }),
     ]);
+
+    const jobIds = jobs.map((j) => j.id);
+    const [savedIds, matches] =
+      jobIds.length > 0
+        ? await Promise.all([
+            tx.savedJob.findMany({
+              where: { userId: auth.user.id, jobId: { in: jobIds } },
+              select: { jobId: true },
+            }),
+            tx.jobMatch.findMany({
+              where: { userId: auth.user.id, jobId: { in: jobIds } },
+              select: { jobId: true, overallScore: true },
+            }),
+          ])
+        : [[], []];
 
     return { jobs, total, savedIds, matches, profile };
   });
