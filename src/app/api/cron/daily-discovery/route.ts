@@ -1,6 +1,14 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { getEnv, isConfiguredSecret } from "@/lib/env";
 import { runWorldwideDiscovery } from "@/services/discovery/engine";
+
+function safeSecretEquals(actual: string | null, expected: string): boolean {
+  if (!actual) return false;
+  const actualDigest = createHash("sha256").update(actual).digest();
+  const expectedDigest = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(actualDigest, expectedDigest);
+}
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET || getEnv().CRON_SECRET;
@@ -12,7 +20,7 @@ export async function GET(request: NextRequest) {
   }
 
   const authHeader = request.headers.get("authorization");
-  if (authHeader !== `Bearer ${cronSecret}`) {
+  if (!safeSecretEquals(authHeader, `Bearer ${cronSecret}`)) {
     return NextResponse.json({ error: "Unauthorized cron invocation." }, { status: 401 });
   }
 

@@ -74,16 +74,36 @@ export function normalizeLocationKey(input: {
   return `onsite::${country}::${city}`;
 }
 
+const IDENTIFYING_QUERY_PARAMS = new Set(["gh_jid", "jobid"]);
+
 export function normalizeApplicationUrl(url: string | null | undefined): string | null {
   if (!url || !url.trim()) return null;
   try {
     const parsed = new URL(url.trim());
-    for (const param of TRACKING_PARAMS) {
-      parsed.searchParams.delete(param);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    const trackingSet = new Set(TRACKING_PARAMS.map((p) => p.toLowerCase()));
+    const kept: Array<[string, string]> = [];
+    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+      const key = rawKey.trim().toLowerCase();
+      const value = rawValue;
+      if (!key || !value || trackingSet.has(key)) continue;
+      if (IDENTIFYING_QUERY_PARAMS.has(key)) {
+        kept.push([key, value]);
+      }
+    }
+    kept.sort(([kA, vA], [kB, vB]) =>
+      kA !== kB ? (kA < kB ? -1 : 1) : vA < vB ? -1 : vA > vB ? 1 : 0
+    );
+    const normalizedParams = new URLSearchParams();
+    for (const [key, value] of kept) {
+      normalizedParams.append(key, value);
     }
     const pathname =
       parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    return `${parsed.origin}${pathname}`.toLowerCase();
+    const query = normalizedParams.toString();
+    return `${parsed.origin}${pathname}`.toLowerCase() + (query ? `?${query}` : "");
   } catch {
     return url.trim().toLowerCase();
   }

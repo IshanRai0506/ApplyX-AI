@@ -459,4 +459,95 @@ describe("Stage 7D-E Part 2 — Improvement D: Cross-Source Description Enrichme
     // Equal-quality description NOT needlessly overwritten
     expect(byId.get("existing-equal-id")).not.toHaveProperty("description");
   });
+
+  it("preserves existing description on same-source upsert when incoming is empty/whitespace and updates when incoming is valid", async () => {
+    const emptyIncomingJob = makeNormalizedJob({
+      title: "Backend Engineer",
+      company: "KeepCo",
+      source: "WORKABLE",
+      sourceId: "keepco:1",
+      description: "   ",
+      applicationUrl: "https://apply.workable.com/keepco/j/1/",
+    });
+    const fillEmptyJob = makeNormalizedJob({
+      title: "Frontend Engineer",
+      company: "FillCo",
+      source: "WORKABLE",
+      sourceId: "fillco:2",
+      description: "Build accessible React and TypeScript interfaces for our SaaS web app.",
+      applicationUrl: "https://apply.workable.com/fillco/j/2/",
+    });
+    const updateValidJob = makeNormalizedJob({
+      title: "Data Engineer",
+      company: "UpdateCo",
+      source: "WORKABLE",
+      sourceId: "updateco:3",
+      description: "Updated comprehensive data engineering responsibilities using dbt and Snowflake.",
+      applicationUrl: "https://apply.workable.com/updateco/j/3/",
+    });
+
+    prismaMock.discoveryRun.findFirst.mockResolvedValueOnce(null);
+    prismaMock.discoveryRun.create.mockResolvedValueOnce({ id: "run-2" });
+    prismaMock.discoveryRun.update.mockResolvedValueOnce({ id: "run-2" });
+    prismaMock.job.findMany.mockResolvedValueOnce([
+      {
+        id: "same-1",
+        title: "Backend Engineer",
+        company: "KeepCo",
+        location: "San Francisco, CA",
+        applicationUrl: "https://apply.workable.com/keepco/j/1/",
+        source: "WORKABLE",
+        sourceId: "keepco:1",
+        description: "Rich existing description that must not be erased by an empty payload.",
+      },
+      {
+        id: "same-2",
+        title: "Frontend Engineer",
+        company: "FillCo",
+        location: "San Francisco, CA",
+        applicationUrl: "https://apply.workable.com/fillco/j/2/",
+        source: "WORKABLE",
+        sourceId: "fillco:2",
+        description: "",
+      },
+      {
+        id: "same-3",
+        title: "Data Engineer",
+        company: "UpdateCo",
+        location: "San Francisco, CA",
+        applicationUrl: "https://apply.workable.com/updateco/j/3/",
+        source: "WORKABLE",
+        sourceId: "updateco:3",
+        description: "Previous valid data engineering job description.",
+      },
+    ]);
+    prismaMock.job.upsert.mockImplementation(async (args) => ({ id: args.where.source_sourceId.sourceId }));
+    prismaMock.job.updateMany.mockResolvedValue({ count: 0 });
+    prismaMock.profile.findMany.mockResolvedValue([]);
+
+    await runWorldwideDiscovery({
+      triggeredBy: "MANUAL",
+      adapters: [
+        {
+          name: "WORKABLE",
+          fetchJobs: async () => [emptyIncomingJob, fillEmptyJob, updateValidJob],
+        },
+      ],
+    });
+
+    expect(prismaMock.job.upsert).toHaveBeenCalledTimes(3);
+    const bySourceId = new Map(
+      prismaMock.job.upsert.mock.calls.map((c) => [c[0].where.source_sourceId.sourceId, c[0]])
+    );
+
+    // 1. Existing rich description + incoming whitespace -> omitted from update
+    expect(bySourceId.get("keepco:1")?.update).not.toHaveProperty("description");
+    expect(bySourceId.get("keepco:1")?.create.description).toBe("   ");
+
+    // 2. Existing empty description + incoming valid -> stored
+    expect(bySourceId.get("fillco:2")?.update.description).toBe(fillEmptyJob.description);
+
+    // 3. Existing valid description + incoming valid -> updated normally
+    expect(bySourceId.get("updateco:3")?.update.description).toBe(updateValidJob.description);
+  });
 });

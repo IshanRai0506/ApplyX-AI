@@ -253,6 +253,8 @@ export async function runWorldwideDiscovery(options: {
         continue;
       }
 
+      const hasIncomingDescription = (job.description ?? "").trim().length > 0;
+
       const persisted = await prisma.job.upsert({
         where: { source_sourceId: { source: job.source, sourceId: job.sourceId } },
         update: {
@@ -268,7 +270,7 @@ export async function runWorldwideDiscovery(options: {
           salaryMin: job.salaryMin,
           salaryMax: job.salaryMax,
           currency: job.currency,
-          description: job.description,
+          ...(hasIncomingDescription ? { description: job.description } : {}),
           applicationUrl: job.applicationUrl,
           atsPlatform: job.atsPlatform,
           skills: job.skills,

@@ -67,6 +67,48 @@ describe("Stage 7B — Company, title, URL & canonical identity normalization", 
     ).toBe("https://jobs.lever.co/acme/abc-123");
   });
 
+  it("preserves identifying query params (gh_jid, jobId) deterministically while discarding tracking and transient params", () => {
+    expect(normalizeApplicationUrl("https://company.com/careers?gh_jid=111")).not.toBe(
+      normalizeApplicationUrl("https://company.com/careers?gh_jid=222")
+    );
+    expect(normalizeApplicationUrl("https://company.com/careers?jobId=111")).not.toBe(
+      normalizeApplicationUrl("https://company.com/careers?jobId=222")
+    );
+    expect(
+      normalizeApplicationUrl("https://company.com/careers?jobId=222&gh_jid=111")
+    ).toBe(
+      normalizeApplicationUrl("https://company.com/careers?gh_jid=111&jobId=222")
+    );
+    expect(
+      normalizeApplicationUrl(
+        "https://company.com/careers?gh_jid=111&utm_source=linkedin&ref=abc"
+      )
+    ).toBe("https://company.com/careers?gh_jid=111");
+    expect(
+      normalizeApplicationUrl("https://boards.greenhouse.io/acme/jobs/123/")
+    ).toBe("https://boards.greenhouse.io/acme/jobs/123");
+    expect(
+      normalizeApplicationUrl("https://company.com/careers?sessionId=xyz&foo=bar")
+    ).toBe(
+      normalizeApplicationUrl("https://company.com/careers?sessionId=999")
+    );
+    expect(normalizeApplicationUrl("javascript:alert(1)")).toBeNull();
+    // Case-sensitive identifying parameter values stay distinct; parameter-name casing normalizes
+    expect(normalizeApplicationUrl("https://company.com/careers?jobId=AbC123")).not.toBe(
+      normalizeApplicationUrl("https://company.com/careers?jobId=abc123")
+    );
+    expect(normalizeApplicationUrl("https://company.com/careers?JOBID=AbC123")).toBe(
+      "https://company.com/careers?jobid=AbC123"
+    );
+    expect(
+      normalizeApplicationUrl("https://company.com/careers?JobId=Z9&GH_JID=A1&utm_medium=cpc")
+    ).toBe("https://company.com/careers?gh_jid=A1&jobid=Z9");
+    // Leading/trailing whitespace in identifying parameter values is not silently trimmed
+    expect(normalizeApplicationUrl("https://company.com/careers?jobId=%20AbC%20")).not.toBe(
+      normalizeApplicationUrl("https://company.com/careers?jobId=AbC")
+    );
+  });
+
   it("produces identical canonical keys for same role/company/location across corporate suffix & city aliases", () => {
     const k1 = computeCanonicalJobKey({
       title: "Backend Engineer",
