@@ -105,6 +105,7 @@ interface SmartRecruitersPostingDetail {
 }
 
 const SMARTRECRUITERS_DETAIL_CONCURRENCY = 3;
+const ATS_BOARD_CONCURRENCY = 2;
 const MAX_JOBS_PER_BOARD = 20;
 
 function getJobPriorityTier(job: NormalizedJob): number {
@@ -259,38 +260,60 @@ async function runAtsBoardAdapter<T>(
   fetchBoard: (board: string) => Promise<{
     res: HttpJsonResult<T>;
     map: (data: T) => NormalizedJob[] | Promise<NormalizedJob[]>;
-  }>
+  }>,
+  concurrency = ATS_BOARD_CONCURRENCY
 ): Promise<AdapterResult> {
   if (boards.length === 0) {
     return { jobs: [], status: "UNCONFIGURED" };
   }
 
   const targetBoards = boards.slice(0, 10);
+  type BoardOutcome =
+    | { ok: true; jobs: NormalizedJob[] }
+    | { ok: false; error: BoardDiagnostic };
+
+  const outcomes = await mapWithConcurrency(
+    targetBoards,
+    Math.max(1, concurrency),
+    async (board): Promise<BoardOutcome> => {
+      try {
+        const { res, map } = await fetchBoard(board);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: {
+              board,
+              kind: res.kind,
+              status: res.status,
+              message: res.message,
+            },
+          };
+        }
+        const mapped = await map(res.data);
+        return { ok: true, jobs: mapped };
+      } catch (err) {
+        return {
+          ok: false,
+          error: {
+            board,
+            kind: "UNEXPECTED",
+            message: err instanceof Error ? err.message : "Board processing failed",
+          },
+        };
+      }
+    }
+  );
+
   const jobs: NormalizedJob[] = [];
   const boardErrors: BoardDiagnostic[] = [];
   let succeededBoards = 0;
 
-  for (const board of targetBoards) {
-    try {
-      const { res, map } = await fetchBoard(board);
-      if (!res.ok) {
-        boardErrors.push({
-          board,
-          kind: res.kind,
-          status: res.status,
-          message: res.message,
-        });
-        continue;
-      }
+  for (const outcome of outcomes) {
+    if (outcome.ok) {
       succeededBoards += 1;
-      const mapped = await map(res.data);
-      jobs.push(...mapped);
-    } catch (err) {
-      boardErrors.push({
-        board,
-        kind: "UNEXPECTED",
-        message: err instanceof Error ? err.message : "Board processing failed",
-      });
+      jobs.push(...outcome.jobs);
+    } else {
+      boardErrors.push(outcome.error);
     }
   }
 
@@ -693,7 +716,7 @@ export const smartRecruitersAdapter: JobSourceAdapter = {
         }
         return out;
       },
-    }));
+    }), 1);
   },
   async fetchJobs(): Promise<NormalizedJob[]> {
     const res = await this.fetchJobsWithMeta!();
