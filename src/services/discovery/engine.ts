@@ -668,6 +668,7 @@ export async function runWorldwideDiscovery(options: {
 
           await tx.jobMatch.upsert({
             where: { userId_jobId: { userId: profile.userId, jobId: job.id } },
+            // Preserve existing AI-enriched or prior explanation, gaps, and learningAreas on update
             update: {
               overallScore: breakdown.overallScore,
               technicalSkillScore: breakdown.technicalSkillScore,
@@ -679,9 +680,6 @@ export async function runWorldwideDiscovery(options: {
               missingSkills: breakdown.missingSkills,
               relevantProjects: breakdown.relevantProjects,
               relevantExperiences: breakdown.relevantExperiences,
-              gaps: breakdown.gaps,
-              learningAreas: breakdown.learningAreas,
-              explanation: breakdown.explanation,
               weightsUsed: breakdown.weightsUsed as object,
             },
             create: {
@@ -726,8 +724,23 @@ export async function runWorldwideDiscovery(options: {
           }
         }
       });
-    } catch {
-      // Isolate per-user matching errors
+    } catch (matchErr) {
+      // Isolate per-user matching errors and report sanitized context without leaking PII or raw exception text
+      const errorType =
+        matchErr instanceof Error
+          ? ALLOWED_REFRESH_ERROR_TYPES.has(matchErr.name)
+            ? matchErr.name
+            : "Error"
+          : typeof matchErr;
+      errors.push({
+        source: "MATCH_USER",
+        message: `Matching failed for a user (${errorType})`,
+      });
+      logger.warn("Per-user job matching failed", {
+        source: "MATCH_USER",
+        errorType,
+        reason: "User matching transaction failed",
+      });
     }
   }
 
