@@ -23,6 +23,7 @@ import {
 import {
   inferExperienceLevel,
   stripHtml,
+  type AdapterFetchContext,
   type AdapterResult,
   type AdapterStatus,
   type BoardDiagnostic,
@@ -32,6 +33,7 @@ import {
 
 const PERSIST_CONCURRENCY = 4;
 const PROFILE_BATCH_SIZE = 25;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 const PROFILE_MATCH_SELECT = {
   id: true,
@@ -121,18 +123,25 @@ function getSafeErrorType(err: unknown): string {
 async function runWithConcurrency<T>(
   items: T[],
   concurrency: number,
-  worker: (item: T) => Promise<void>
-): Promise<void> {
-  if (items.length === 0) return;
+  worker: (item: T) => Promise<void>,
+  shouldStop?: () => boolean
+): Promise<boolean> {
+  if (items.length === 0) return false;
   let nextIndex = 0;
+  let stopped = false;
   const poolSize = Math.max(1, Math.min(concurrency, items.length));
   const runWorker = async () => {
     while (nextIndex < items.length) {
+      if (shouldStop?.()) {
+        stopped = true;
+        break;
+      }
       const current = nextIndex++;
       await worker(items[current]!);
     }
   };
   await Promise.all(Array.from({ length: poolSize }, () => runWorker()));
+  return stopped;
 }
 
 function areStringArraysEqual(a: string[], b: string[]): boolean {
@@ -263,11 +272,66 @@ export class DiscoveryAlreadyRunningError extends Error {
   }
 }
 
-export async function runWorldwideDiscovery(options: {
+export interface DiscoveryRunOptions {
   triggeredBy: "CRON" | "MANUAL";
   targetUserId?: string;
   adapters?: JobSourceAdapter[];
-}): Promise<DiscoveryRunSummary> {
+  /**
+   * Optional cooperative cancellation signal for this discovery run.
+   */
+  signal?: AbortSignal;
+  /**
+   * Optional absolute epoch-ms deadline for this discovery run.
+   * Production callers (cron / manual refresh) intentionally omit this until
+   * deployment execution limits are verified.
+   */
+  deadlineAt?: number;
+  /**
+   * Optional relative duration budget in ms from run start. When combined with
+   * deadlineAt, the earlier deadline wins.
+   */
+  maxDurationMs?: number;
+  /**
+   * Injectable clock (epoch ms) for deterministic deadline evaluation in tests.
+   */
+  now?: () => number;
+}
+
+export async function runWorldwideDiscovery(
+  options: DiscoveryRunOptions
+): Promise<DiscoveryRunSummary> {
+  // Explicit deadline validation policy: reject non-finite timestamps/durations
+  // and negative maxDurationMs before touching the database or scheduling timers.
+  if (options.deadlineAt !== undefined && !Number.isFinite(options.deadlineAt)) {
+    throw new RangeError("deadlineAt must be a finite epoch timestamp in milliseconds");
+  }
+  if (
+    options.maxDurationMs !== undefined &&
+    (!Number.isFinite(options.maxDurationMs) || options.maxDurationMs < 0)
+  ) {
+    throw new RangeError(
+      "maxDurationMs must be a finite non-negative duration in milliseconds"
+    );
+  }
+
+  const now = options.now ?? Date.now;
+  let deadlineAt: number | undefined;
+  if (options.deadlineAt !== undefined && options.maxDurationMs !== undefined) {
+    const relativeDeadline = now() + options.maxDurationMs;
+    if (!Number.isFinite(relativeDeadline)) {
+      throw new RangeError("maxDurationMs produced a non-finite deadline");
+    }
+    deadlineAt = Math.min(options.deadlineAt, relativeDeadline);
+  } else if (options.deadlineAt !== undefined) {
+    deadlineAt = options.deadlineAt;
+  } else if (options.maxDurationMs !== undefined) {
+    const relativeDeadline = now() + options.maxDurationMs;
+    if (!Number.isFinite(relativeDeadline)) {
+      throw new RangeError("maxDurationMs produced a non-finite deadline");
+    }
+    deadlineAt = relativeDeadline;
+  }
+
   const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
   const activeRun = await prisma.discoveryRun.findFirst({
     where: {
@@ -290,59 +354,165 @@ export async function runWorldwideDiscovery(options: {
     },
   });
 
+  const runController = new AbortController();
+  let deadlineTriggered = false;
+  let deadlineStopped = false;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let externalAbortHandler: (() => void) | undefined;
+
+  const clearDeadlineTimer = () => {
+    deadlineStopped = true;
+    if (deadlineTimer !== undefined) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = undefined;
+    }
+  };
+
+  const scheduleDeadlineTimer = () => {
+    if (deadlineAt === undefined || deadlineStopped || runController.signal.aborted) {
+      return;
+    }
+    const remainingMs = deadlineAt - now();
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      deadlineTriggered = true;
+      runController.abort();
+      return;
+    }
+    // Clamp to Node's 32-bit signed setTimeout max and reschedule if more time remains
+    const delayMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+    deadlineTimer = setTimeout(() => {
+      deadlineTimer = undefined;
+      if (deadlineStopped || runController.signal.aborted) {
+        return;
+      }
+      const leftMs = deadlineAt - now();
+      if (leftMs <= 0) {
+        deadlineTriggered = true;
+        runController.abort();
+      } else {
+        scheduleDeadlineTimer();
+      }
+    }, delayMs);
+  };
+
   const errors: Array<{ source: string; message: string }> = [];
+  let cancellationRecorded = false;
   let finalizationAttempted = false;
 
+  const isDeadlineExceeded = () =>
+    deadlineTriggered || (deadlineAt !== undefined && now() >= deadlineAt);
+  const isCancelled = () => runController.signal.aborted || isDeadlineExceeded();
+
+  const recordCancellation = (phase: string) => {
+    if (cancellationRecorded) return;
+    cancellationRecorded = true;
+    const deadlineHit = isDeadlineExceeded();
+    const source = deadlineHit ? "DEADLINE" : "CANCELLED";
+    const message = deadlineHit
+      ? `Discovery deadline exceeded during ${phase}`
+      : `Discovery cancelled during ${phase}`;
+    errors.push({ source, message });
+    logger.warn("Discovery cooperative cancellation triggered", {
+      source,
+      runId: run.id,
+      phase,
+      reason: deadlineHit ? "deadline_exceeded" : "external_abort",
+    });
+  };
+
   try {
-  const sourceStatuses: Record<string, SourceStatusEntry> = {};
-  const collected: NormalizedJob[] = [];
-
-  const settled = await Promise.allSettled(
-    adapters.map(async (adapter): Promise<AdapterResult> => {
-      if (adapter.fetchJobsWithMeta) {
-        return adapter.fetchJobsWithMeta();
+    if (options.signal) {
+      if (options.signal.aborted) {
+        clearDeadlineTimer();
+        runController.abort();
+      } else {
+        externalAbortHandler = () => {
+          clearDeadlineTimer();
+          runController.abort();
+        };
+        options.signal.addEventListener("abort", externalAbortHandler, { once: true });
       }
-      const jobs = await adapter.fetchJobs();
-      return { jobs, status: "OK" };
-    })
-  );
+    }
 
-  let hasOkOrPartialSuccess = false;
-  settled.forEach((res, idx) => {
-    const adapter = adapters[idx]!;
-    if (res.status === "fulfilled") {
-      const outcome = res.value;
-      sourceStatuses[adapter.name] = {
-        status: outcome.status,
-        count: outcome.jobs.length,
-        ...(outcome.error ? { error: outcome.error } : {}),
-        ...(outcome.boardErrors?.length ? { boardErrors: outcome.boardErrors } : {}),
-      };
-      collected.push(...outcome.jobs);
-      if (outcome.status === "OK" || outcome.status === "PARTIAL") {
-        hasOkOrPartialSuccess = true;
-      }
-      if (outcome.status === "ERROR" || outcome.status === "PARTIAL") {
-        const msg = outcome.error ?? "Source reported partial/error status";
-        errors.push({ source: adapter.name, message: msg });
-        logger.warn("Discovery adapter reported errors", {
-          source: adapter.name,
-          status: outcome.status,
-          error: msg,
-        });
+    scheduleDeadlineTimer();
+
+    const sourceStatuses: Record<string, SourceStatusEntry> = {};
+    const collected: NormalizedJob[] = [];
+    const adapterContext: AdapterFetchContext = {
+      signal: runController.signal,
+      ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    };
+
+    let hasOkOrPartialSuccess = false;
+    let hasCancelledBoardDiagnostic = false;
+
+    if (isCancelled()) {
+      recordCancellation("adapters");
+      const msg = isDeadlineExceeded()
+        ? "Discovery deadline exceeded before source request started"
+        : "Discovery cancelled before source request started";
+      for (const adapter of adapters) {
+        sourceStatuses[adapter.name] = { status: "ERROR", count: 0, error: msg };
       }
     } else {
-      const msg = res.reason instanceof Error ? res.reason.message : "Unknown source error";
-      sourceStatuses[adapter.name] = { status: "ERROR", count: 0, error: msg };
-      errors.push({ source: adapter.name, message: msg });
-      logger.warn("Discovery adapter failed", { source: adapter.name, error: msg });
+      const settled = await Promise.allSettled(
+        adapters.map(async (adapter): Promise<AdapterResult> => {
+          if (adapter.fetchJobsWithMeta) {
+            return adapter.fetchJobsWithMeta(adapterContext);
+          }
+          const jobs = await adapter.fetchJobs();
+          return { jobs, status: "OK" };
+        })
+      );
+
+      settled.forEach((res, idx) => {
+        const adapter = adapters[idx]!;
+        if (res.status === "fulfilled") {
+          const outcome = res.value;
+          sourceStatuses[adapter.name] = {
+            status: outcome.status,
+            count: outcome.jobs.length,
+            ...(outcome.error ? { error: outcome.error } : {}),
+            ...(outcome.boardErrors?.length ? { boardErrors: outcome.boardErrors } : {}),
+          };
+          collected.push(...outcome.jobs);
+          if (outcome.status === "OK" || outcome.status === "PARTIAL") {
+            hasOkOrPartialSuccess = true;
+          }
+          if (outcome.boardErrors?.some((b) => b.kind === "CANCELLED")) {
+            hasCancelledBoardDiagnostic = true;
+          }
+          if (outcome.status === "ERROR" || outcome.status === "PARTIAL") {
+            const msg = outcome.error ?? "Source reported partial/error status";
+            errors.push({ source: adapter.name, message: msg });
+            logger.warn("Discovery adapter reported errors", {
+              source: adapter.name,
+              status: outcome.status,
+              error: msg,
+            });
+          }
+        } else {
+          const msg = res.reason instanceof Error ? res.reason.message : "Unknown source error";
+          sourceStatuses[adapter.name] = { status: "ERROR", count: 0, error: msg };
+          errors.push({ source: adapter.name, message: msg });
+          logger.warn("Discovery adapter failed", { source: adapter.name, error: msg });
+        }
+      });
+
+      if (isCancelled() || hasCancelledBoardDiagnostic) {
+        recordCancellation("adapters");
+      }
     }
-  });
 
   const deduped = deduplicateJobs(collected);
   const runNow = new Date();
   let newJobs = 0;
+  let expiredRemoved = 0;
+  let matchesCreated = 0;
 
+  if (isCancelled()) {
+    recordCancellation("persistence");
+  } else {
   // Batch-fetch recent active public jobs (bounded to protect serverless memory) for source-specific and canonical deduplication
   // Descriptions are intentionally omitted here and loaded selectively only for qualifying cross-source candidates
   const existingPublicJobs = await prisma.job.findMany({
@@ -443,7 +613,7 @@ export async function runWorldwideDiscovery(options: {
   // Selective description fetch ONLY for qualifying cross-source candidates
   const existingDescById = new Map<string, string>();
   let selectiveDescFetchFailed = false;
-  if (crossSourceIdsNeedingDesc.size > 0) {
+  if (crossSourceIdsNeedingDesc.size > 0 && !isCancelled()) {
     try {
       const descRows = await prisma.job.findMany({
         where: { id: { in: Array.from(crossSourceIdsNeedingDesc) } },
@@ -462,6 +632,9 @@ export async function runWorldwideDiscovery(options: {
         { error: message, candidateCount: crossSourceIdsNeedingDesc.size }
       );
     }
+  } else if (crossSourceIdsNeedingDesc.size > 0 && isCancelled()) {
+    selectiveDescFetchFailed = true;
+    recordCancellation("persistence");
   }
 
   // Partition cross-source plans into refresh-only IDs (one updateMany) vs merged enriching updates (at most one per crossSourceId)
@@ -587,58 +760,75 @@ export async function runWorldwideDiscovery(options: {
 
   // Execute single bulk updateMany for refresh-only cross-source matches (with bounded fallback)
   if (refreshOnlyIds.size > 0) {
-    const ids = Array.from(refreshOnlyIds);
-    try {
-      await prisma.job.updateMany({
-        where: { id: { in: ids } },
-        data: {
-          lastVerifiedAt: runNow,
-          isExpired: false,
-        },
-      });
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Bulk refresh updateMany failed";
-      errors.push({ source: "REFRESH_BATCH", message });
-      logger.warn(
-        "Bulk refresh updateMany failed; falling back to bounded individual updates",
-        { error: message, count: ids.length }
-      );
-      await runWithConcurrency(ids, PERSIST_CONCURRENCY, async (id) => {
-        try {
-          await prisma.job.update({
-            where: { id },
-            data: {
-              lastVerifiedAt: runNow,
-              isExpired: false,
-            },
-          });
-        } catch (itemErr) {
-          const itemMessage =
-            itemErr instanceof Error ? itemErr.message : `Failed to refresh job ${id}`;
-          errors.push({
-            source: "REFRESH_ITEM",
-            message: itemMessage,
-          });
-          const errorType =
-            itemErr instanceof Error
-              ? ALLOWED_REFRESH_ERROR_TYPES.has(itemErr.name)
-                ? itemErr.name
-                : "Error"
-              : typeof itemErr;
-          logger.warn("Individual refresh fallback update failed", {
-            source: "REFRESH_ITEM",
-            jobId: id,
-            errorType,
-            reason: "Database refresh update failed",
-          });
+    if (isCancelled()) {
+      recordCancellation("persistence");
+    } else {
+      const ids = Array.from(refreshOnlyIds);
+      try {
+        await prisma.job.updateMany({
+          where: { id: { in: ids } },
+          data: {
+            lastVerifiedAt: runNow,
+            isExpired: false,
+          },
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Bulk refresh updateMany failed";
+        errors.push({ source: "REFRESH_BATCH", message });
+        logger.warn(
+          "Bulk refresh updateMany failed; falling back to bounded individual updates",
+          { error: message, count: ids.length }
+        );
+        const fallbackStopped = await runWithConcurrency(
+          ids,
+          PERSIST_CONCURRENCY,
+          async (id) => {
+            try {
+              await prisma.job.update({
+                where: { id },
+                data: {
+                  lastVerifiedAt: runNow,
+                  isExpired: false,
+                },
+              });
+            } catch (itemErr) {
+              const itemMessage =
+                itemErr instanceof Error ? itemErr.message : `Failed to refresh job ${id}`;
+              errors.push({
+                source: "REFRESH_ITEM",
+                message: itemMessage,
+              });
+              const errorType =
+                itemErr instanceof Error
+                  ? ALLOWED_REFRESH_ERROR_TYPES.has(itemErr.name)
+                    ? itemErr.name
+                    : "Error"
+                  : typeof itemErr;
+              logger.warn("Individual refresh fallback update failed", {
+                source: "REFRESH_ITEM",
+                jobId: id,
+                errorType,
+                reason: "Database refresh update failed",
+              });
+            }
+          },
+          isCancelled
+        );
+        if (fallbackStopped || isCancelled()) {
+          recordCancellation("persistence");
         }
-      });
+      }
     }
   }
 
   // Execute remaining independent enrichment updates and same-source/new upserts with bounded concurrency
-  await runWithConcurrency(persistOps, PERSIST_CONCURRENCY, async (op) => {
+  if (isCancelled()) {
+    if (persistOps.length > 0) {
+      recordCancellation("persistence");
+    }
+  } else {
+  const persistStopped = await runWithConcurrency(persistOps, PERSIST_CONCURRENCY, async (op) => {
     try {
       if (op.kind === "enrich_update") {
         await prisma.job.update({
@@ -732,32 +922,44 @@ export async function runWorldwideDiscovery(options: {
         error: message,
       });
     }
-  });
+  }, isCancelled);
+  if (persistStopped || isCancelled()) {
+    recordCancellation("persistence");
+  }
+  }
 
   // Mark expired or stale (>30 days unverified) public jobs; never expire jobs from failed, partial, or unconfigured sources
-  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const protectedSources = Object.entries(sourceStatuses)
-    .filter(
-      ([, st]) =>
-        st.status === "ERROR" || st.status === "PARTIAL" || st.status === "UNCONFIGURED"
-    )
-    .map(([name]) => name);
-  const expiredRes = await prisma.job.updateMany({
-    where: {
-      isPublic: true,
-      isExpired: false,
-      OR: [
-        { expiresAt: { lt: new Date() } },
-        {
-          lastVerifiedAt: { lt: thirtyDaysAgo },
-          ...(protectedSources.length > 0 ? { source: { notIn: protectedSources } } : {}),
-        },
-      ],
-    },
-    data: { isExpired: true },
-  });
+  if (isCancelled()) {
+    recordCancellation("expiry");
+  } else {
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const protectedSources = Object.entries(sourceStatuses)
+      .filter(
+        ([, st]) =>
+          st.status === "ERROR" || st.status === "PARTIAL" || st.status === "UNCONFIGURED"
+      )
+      .map(([name]) => name);
+    const expiredRes = await prisma.job.updateMany({
+      where: {
+        isPublic: true,
+        isExpired: false,
+        OR: [
+          { expiresAt: { lt: new Date() } },
+          {
+            lastVerifiedAt: { lt: thirtyDaysAgo },
+            ...(protectedSources.length > 0 ? { source: { notIn: protectedSources } } : {}),
+          },
+        ],
+      },
+      data: { isExpired: true },
+    });
+    expiredRemoved = expiredRes.count;
+  }
 
   // Match recent active public jobs against enabled users using keyset-paginated minimal projections
+  if (isCancelled()) {
+    recordCancellation("matching");
+  } else {
   const baseProfileWhere = options.targetUserId
     ? { userId: options.targetUserId }
     : {
@@ -786,11 +988,10 @@ export async function runWorldwideDiscovery(options: {
     });
   };
 
-  let matchesCreated = 0;
   let lastProfileId: string | null = null;
   let batch = await fetchProfileBatch(null);
 
-  if (batch.length > 0) {
+  if (batch.length > 0 && !isCancelled()) {
     const recentPublicJobs = await prisma.job.findMany({
       where: { isPublic: true, isExpired: false },
       orderBy: { createdAt: "desc" },
@@ -798,6 +999,9 @@ export async function runWorldwideDiscovery(options: {
       select: JOB_MATCH_SELECT,
     });
 
+    if (isCancelled()) {
+      recordCancellation("matching");
+    } else {
     // Prepare immutable job matching fields once per discovery run
     const preparedJobs = recentPublicJobs.map((job) => ({
       id: job.id,
@@ -815,8 +1019,14 @@ export async function runWorldwideDiscovery(options: {
       }),
     }));
 
-    while (batch.length > 0) {
+    let matchingCancelled = false;
+    while (batch.length > 0 && !matchingCancelled) {
       for (const profile of batch) {
+        if (isCancelled()) {
+          recordCancellation("matching");
+          matchingCancelled = true;
+          break;
+        }
         let matchingSucceeded = false;
 
         try {
@@ -947,6 +1157,11 @@ export async function runWorldwideDiscovery(options: {
 
         // Send notification in a separate user-scoped transaction so notification failures cannot roll back committed matches
         if (matchingSucceeded && newJobs > 0) {
+          if (isCancelled()) {
+            recordCancellation("notification");
+            matchingCancelled = true;
+            break;
+          }
           try {
             await withUserDb(profile.userId, async (tx) => {
               const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000);
@@ -982,19 +1197,32 @@ export async function runWorldwideDiscovery(options: {
         }
       }
 
-      if (options.targetUserId || batch.length < PROFILE_BATCH_SIZE) {
+      if (matchingCancelled || options.targetUserId || batch.length < PROFILE_BATCH_SIZE) {
+        break;
+      }
+
+      if (isCancelled()) {
+        recordCancellation("matching");
         break;
       }
 
       lastProfileId = batch[batch.length - 1]!.id;
       batch = await fetchProfileBatch(lastProfileId);
     }
+    }
+  } else if (isCancelled()) {
+    recordCancellation("matching");
+  }
+  }
   }
 
+  // Backward-compatible contract (predates Stage 7F-E3B): PARTIAL reflects any
+  // discovered candidates or OK/PARTIAL adapter outcomes as well as persisted
+  // progress; it does not imply database persistence completed for all jobs.
   const finalStatus =
     errors.length === 0
       ? "COMPLETED"
-      : deduped.length > 0 || hasOkOrPartialSuccess
+      : deduped.length > 0 || hasOkOrPartialSuccess || newJobs > 0 || matchesCreated > 0
       ? "PARTIAL"
       : "FAILED";
 
@@ -1005,7 +1233,7 @@ export async function runWorldwideDiscovery(options: {
       status: finalStatus,
       jobsFound: deduped.length,
       newJobs,
-      expiredRemoved: expiredRes.count,
+      expiredRemoved,
       matchesCreated,
       sourceStatuses: sourceStatuses as object,
       errors: errors as object,
@@ -1020,7 +1248,7 @@ export async function runWorldwideDiscovery(options: {
     sourcesQueried: adapters.length,
     jobsFound: deduped.length,
     newJobs,
-    expiredRemoved: expiredRes.count,
+    expiredRemoved,
     matchesCreated,
     sourceStatuses,
   };
@@ -1065,5 +1293,10 @@ export async function runWorldwideDiscovery(options: {
     }
 
     throw err;
+  } finally {
+    clearDeadlineTimer();
+    if (options.signal && externalAbortHandler) {
+      options.signal.removeEventListener("abort", externalAbortHandler);
+    }
   }
 }
