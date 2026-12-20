@@ -63,6 +63,76 @@ async function runWithConcurrency<T>(
   await Promise.all(Array.from({ length: poolSize }, () => runWorker()));
 }
 
+function areStringArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  for (let i = 0; i < sortedA.length; i++) {
+    if (sortedA[i] !== sortedB[i]) return false;
+  }
+  return true;
+}
+
+function canonicalizeJson(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeJson(item)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([kA], [kB]) => (kA < kB ? -1 : kA > kB ? 1 : 0));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`)
+    .join(",")}}`;
+}
+
+type ExistingJobMatchSnapshot = {
+  jobId: string;
+  overallScore: number;
+  technicalSkillScore: number;
+  educationScore: number;
+  experienceScore: number;
+  projectScore: number;
+  keywordScore: number;
+  matchedSkills: string[];
+  missingSkills: string[];
+  relevantProjects: string[];
+  relevantExperiences: string[];
+  weightsUsed: unknown;
+};
+
+type DeterministicMatchUpdate = Omit<ExistingJobMatchSnapshot, "jobId"> & {
+  weightsUsed: object;
+};
+
+function hasDeterministicMatchChanged(
+  existing: ExistingJobMatchSnapshot,
+  next: DeterministicMatchUpdate
+): boolean {
+  if (
+    existing.overallScore !== next.overallScore ||
+    existing.technicalSkillScore !== next.technicalSkillScore ||
+    existing.educationScore !== next.educationScore ||
+    existing.experienceScore !== next.experienceScore ||
+    existing.projectScore !== next.projectScore ||
+    existing.keywordScore !== next.keywordScore
+  ) {
+    return true;
+  }
+  if (
+    !areStringArraysEqual(existing.matchedSkills, next.matchedSkills) ||
+    !areStringArraysEqual(existing.missingSkills, next.missingSkills) ||
+    !areStringArraysEqual(existing.relevantProjects, next.relevantProjects) ||
+    !areStringArraysEqual(existing.relevantExperiences, next.relevantExperiences)
+  ) {
+    return true;
+  }
+  return canonicalizeJson(existing.weightsUsed) !== canonicalizeJson(next.weightsUsed);
+}
+
 const DEFAULT_ADAPTERS: JobSourceAdapter[] = [
   remotiveAdapter,
   arbeitnowAdapter,
@@ -632,17 +702,15 @@ export async function runWorldwideDiscovery(options: {
 
   for (const profile of profiles) {
     try {
-      await withUserDb(profile.userId, async (tx) => {
-        for (const job of recentPublicJobs) {
-          const prefs = profile.preferences;
-          if (
-            prefs?.excludedCompanies?.some(
+      const prefs = profile.preferences;
+      const computedMatches = recentPublicJobs
+        .filter(
+          (job) =>
+            !prefs?.excludedCompanies?.some(
               (c) => c.toLowerCase() === job.company.toLowerCase()
             )
-          ) {
-            continue;
-          }
-
+        )
+        .map((job) => {
           const breakdown = calculateJobMatch(
             {
               summary: profile.summary,
@@ -666,42 +734,91 @@ export async function runWorldwideDiscovery(options: {
             }
           );
 
-          await tx.jobMatch.upsert({
-            where: { userId_jobId: { userId: profile.userId, jobId: job.id } },
-            // Preserve existing AI-enriched or prior explanation, gaps, and learningAreas on update
-            update: {
-              overallScore: breakdown.overallScore,
-              technicalSkillScore: breakdown.technicalSkillScore,
-              educationScore: breakdown.educationScore,
-              experienceScore: breakdown.experienceScore,
-              projectScore: breakdown.projectScore,
-              keywordScore: breakdown.keywordScore,
-              matchedSkills: breakdown.matchedSkills,
-              missingSkills: breakdown.missingSkills,
-              relevantProjects: breakdown.relevantProjects,
-              relevantExperiences: breakdown.relevantExperiences,
-              weightsUsed: breakdown.weightsUsed as object,
-            },
-            create: {
+          const updateData: DeterministicMatchUpdate = {
+            overallScore: breakdown.overallScore,
+            technicalSkillScore: breakdown.technicalSkillScore,
+            educationScore: breakdown.educationScore,
+            experienceScore: breakdown.experienceScore,
+            projectScore: breakdown.projectScore,
+            keywordScore: breakdown.keywordScore,
+            matchedSkills: breakdown.matchedSkills,
+            missingSkills: breakdown.missingSkills,
+            relevantProjects: breakdown.relevantProjects,
+            relevantExperiences: breakdown.relevantExperiences,
+            weightsUsed: breakdown.weightsUsed as object,
+          };
+
+          return {
+            jobId: job.id,
+            updateData,
+            createData: {
               userId: profile.userId,
               jobId: job.id,
-              overallScore: breakdown.overallScore,
-              technicalSkillScore: breakdown.technicalSkillScore,
-              educationScore: breakdown.educationScore,
-              experienceScore: breakdown.experienceScore,
-              projectScore: breakdown.projectScore,
-              keywordScore: breakdown.keywordScore,
-              matchedSkills: breakdown.matchedSkills,
-              missingSkills: breakdown.missingSkills,
-              relevantProjects: breakdown.relevantProjects,
-              relevantExperiences: breakdown.relevantExperiences,
+              ...updateData,
               gaps: breakdown.gaps,
               learningAreas: breakdown.learningAreas,
               explanation: breakdown.explanation,
-              weightsUsed: breakdown.weightsUsed as object,
+            },
+          };
+        });
+
+      const userProcessedCount = await withUserDb(profile.userId, async (tx) => {
+        if (computedMatches.length > 0) {
+          const candidateJobIds = computedMatches.map((m) => m.jobId);
+          const existingMatches = await tx.jobMatch.findMany({
+            where: {
+              userId: profile.userId,
+              jobId: { in: candidateJobIds },
+            },
+            select: {
+              jobId: true,
+              overallScore: true,
+              technicalSkillScore: true,
+              educationScore: true,
+              experienceScore: true,
+              projectScore: true,
+              keywordScore: true,
+              matchedSkills: true,
+              missingSkills: true,
+              relevantProjects: true,
+              relevantExperiences: true,
+              weightsUsed: true,
             },
           });
-          matchesCreated++;
+
+          const existingByJobId = new Map<string, ExistingJobMatchSnapshot>(
+            existingMatches.map((m) => [m.jobId, m])
+          );
+
+          const toCreate: Array<(typeof computedMatches)[number]["createData"]> = [];
+          const toUpdate: Array<{ jobId: string; updateData: DeterministicMatchUpdate }> = [];
+
+          for (const candidate of computedMatches) {
+            const existing = existingByJobId.get(candidate.jobId);
+            if (!existing) {
+              toCreate.push(candidate.createData);
+            } else if (hasDeterministicMatchChanged(existing, candidate.updateData)) {
+              // Preserve existing AI-enriched or prior explanation, gaps, and learningAreas on update
+              toUpdate.push({
+                jobId: candidate.jobId,
+                updateData: candidate.updateData,
+              });
+            }
+          }
+
+          if (toCreate.length > 0) {
+            await tx.jobMatch.createMany({
+              data: toCreate,
+              skipDuplicates: true,
+            });
+          }
+
+          for (const item of toUpdate) {
+            await tx.jobMatch.update({
+              where: { userId_jobId: { userId: profile.userId, jobId: item.jobId } },
+              data: item.updateData,
+            });
+          }
         }
 
         if (newJobs > 0) {
@@ -723,7 +840,11 @@ export async function runWorldwideDiscovery(options: {
             });
           }
         }
+
+        return computedMatches.length;
       });
+
+      matchesCreated += userProcessedCount;
     } catch (matchErr) {
       // Isolate per-user matching errors and report sanitized context without leaking PII or raw exception text
       const errorType =
