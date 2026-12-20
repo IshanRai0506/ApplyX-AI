@@ -48,7 +48,7 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
       finishedAt: null,
     });
 
-    vi.spyOn(prisma.job, "findMany").mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    vi.spyOn(prisma.job, "findMany").mockResolvedValueOnce([]);
     const upsertSpy = vi.spyOn(prisma.job, "upsert").mockResolvedValue({} as never);
     const updateManySpy = vi.spyOn(prisma.job, "updateMany").mockResolvedValueOnce({ count: 2 });
     vi.spyOn(prisma.profile, "findMany").mockResolvedValueOnce([]);

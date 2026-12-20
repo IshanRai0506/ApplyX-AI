@@ -85,64 +85,170 @@ function normalizeToken(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9+#.\s-]/g, " ").trim();
 }
 
-function tokenMatchesText(token: string, haystack: string): boolean {
-  const normToken = normalizeToken(token);
-  if (!normToken) return false;
-  return haystack.includes(normToken);
+export interface PreparedCandidateProfile {
+  readonly skillsLength: number;
+  readonly candidateSkillNames: readonly string[];
+  readonly candidateCorpus: string;
+  readonly experiences: readonly {
+    readonly title: string;
+    readonly company: string;
+    readonly expText: string;
+  }[];
+  readonly educationsLength: number;
+  readonly eduCorpus: string;
+  readonly projects: readonly {
+    readonly name: string;
+    readonly projText: string;
+  }[];
+  readonly preferences: CandidatePreferencesInput | null | undefined;
+  readonly excludedCompaniesLower: ReadonlySet<string>;
+  readonly preferredCompaniesLower: ReadonlySet<string>;
+  readonly excludedKeywords: readonly { readonly raw: string; readonly lower: string }[];
 }
 
-export function calculateJobMatch(
-  candidate: CandidateMatchProfile,
-  job: JobMatchTarget
-): MatchBreakdown {
-  const candidateSkillNames = candidate.skills.map((s) => normalizeToken(s.name));
-  const candidateCorpus = normalizeToken(
-    [
-      candidate.summary ?? "",
-      ...candidate.skills.map((s) => s.name),
-      ...candidate.experiences.flatMap((e) => [e.title, e.company, e.description ?? "", ...e.highlights]),
-      ...candidate.projects.flatMap((p) => [p.name, p.description ?? "", ...p.technologies, ...p.highlights]),
-      ...candidate.educations.map((ed) => `${ed.degree} ${ed.fieldOfStudy ?? ""} ${ed.institution}`),
-    ].join(" ")
-  );
+export interface PreparedJobTarget {
+  readonly title: string;
+  readonly company?: string;
+  readonly companyLower: string | null;
+  readonly workMode?: string | null;
+  readonly employmentType?: string | null;
+  readonly salaryMax?: number | null;
+  readonly experienceLevel?: string | null;
+  readonly targetSkills: readonly { readonly raw: string; readonly norm: string }[];
+  readonly jobTitleTokens: readonly string[];
+  readonly hasEduReq: boolean;
+  readonly eduReqTokens: readonly string[];
+  readonly targetKeywords: readonly { readonly raw: string; readonly norm: string }[];
+  readonly jobCorpusLower: string;
+}
 
-  // 1. Technical Skills Score (40%)
+export function prepareCandidateMatchProfile(
+  candidate: CandidateMatchProfile
+): PreparedCandidateProfile {
+  const prefs = candidate.preferences;
+  return {
+    skillsLength: candidate.skills.length,
+    candidateSkillNames: candidate.skills.map((s) => normalizeToken(s.name)),
+    candidateCorpus: normalizeToken(
+      [
+        candidate.summary ?? "",
+        ...candidate.skills.map((s) => s.name),
+        ...candidate.experiences.flatMap((e) => [
+          e.title,
+          e.company,
+          e.description ?? "",
+          ...e.highlights,
+        ]),
+        ...candidate.projects.flatMap((p) => [
+          p.name,
+          p.description ?? "",
+          ...p.technologies,
+          ...p.highlights,
+        ]),
+        ...candidate.educations.map(
+          (ed) => `${ed.degree} ${ed.fieldOfStudy ?? ""} ${ed.institution}`
+        ),
+      ].join(" ")
+    ),
+    experiences: candidate.experiences.map((exp) => ({
+      title: exp.title,
+      company: exp.company,
+      expText: normalizeToken(
+        `${exp.title} ${exp.description ?? ""} ${exp.highlights.join(" ")}`
+      ),
+    })),
+    educationsLength: candidate.educations.length,
+    eduCorpus: normalizeToken(
+      candidate.educations.map((e) => `${e.degree} ${e.fieldOfStudy ?? ""}`).join(" ")
+    ),
+    projects: candidate.projects.map((proj) => ({
+      name: proj.name,
+      projText: normalizeToken(
+        `${proj.name} ${proj.description ?? ""} ${proj.technologies.join(" ")} ${proj.highlights.join(" ")}`
+      ),
+    })),
+    preferences: prefs,
+    excludedCompaniesLower: new Set(
+      (prefs?.excludedCompanies ?? []).map((c) => c.toLowerCase())
+    ),
+    preferredCompaniesLower: new Set(
+      (prefs?.preferredCompanies ?? []).map((c) => c.toLowerCase())
+    ),
+    excludedKeywords: (prefs?.excludedKeywords ?? []).map((raw) => ({
+      raw,
+      lower: raw.toLowerCase(),
+    })),
+  };
+}
+
+export function prepareJobMatchTarget(job: JobMatchTarget): PreparedJobTarget {
   const targetSkills = Array.from(
     new Set([...(job.technicalSkills ?? []), ...job.skills].map((s) => s.trim()).filter(Boolean))
-  );
+  ).map((raw) => ({ raw, norm: normalizeToken(raw) }));
 
+  const eduReq = normalizeToken(job.educationRequirements ?? "");
+  const targetKeywords = Array.from(
+    new Set(
+      [...(job.keywords ?? []), ...(job.softSkills ?? [])].map((k) => k.trim()).filter(Boolean)
+    )
+  ).map((raw) => ({ raw, norm: normalizeToken(raw) }));
+
+  return {
+    title: job.title,
+    company: job.company,
+    companyLower: job.company ? job.company.toLowerCase() : null,
+    workMode: job.workMode,
+    employmentType: job.employmentType,
+    salaryMax: job.salaryMax,
+    experienceLevel: job.experienceLevel,
+    targetSkills,
+    jobTitleTokens: normalizeToken(job.title)
+      .split(/\s+/)
+      .filter((w) => w.length > 2),
+    hasEduReq: eduReq.length > 0,
+    eduReqTokens: eduReq ? eduReq.split(/\s+/).filter((tok) => tok.length > 3) : [],
+    targetKeywords,
+    jobCorpusLower: `${job.title} ${job.description}`.toLowerCase(),
+  };
+}
+
+export function calculatePreparedJobMatch(
+  candidate: PreparedCandidateProfile,
+  job: PreparedJobTarget
+): MatchBreakdown {
+  // 1. Technical Skills Score (40%)
   const matchedSkills: string[] = [];
+  const matchedNormSkills: string[] = [];
   const missingSkills: string[] = [];
 
-  for (const skill of targetSkills) {
-    const norm = normalizeToken(skill);
+  for (const { raw, norm } of job.targetSkills) {
     const hasSkill =
-      candidateSkillNames.some((cs) => cs === norm || cs.includes(norm) || norm.includes(cs)) ||
-      tokenMatchesText(skill, candidateCorpus);
+      candidate.candidateSkillNames.some(
+        (cs) => cs === norm || cs.includes(norm) || norm.includes(cs)
+      ) ||
+      (norm.length > 0 && candidate.candidateCorpus.includes(norm));
     if (hasSkill) {
-      matchedSkills.push(skill);
+      matchedSkills.push(raw);
+      matchedNormSkills.push(norm);
     } else {
-      missingSkills.push(skill);
+      missingSkills.push(raw);
     }
   }
 
   const technicalSkillScore =
-    targetSkills.length > 0
-      ? Math.round((matchedSkills.length / targetSkills.length) * 100)
-      : candidate.skills.length > 0
+    job.targetSkills.length > 0
+      ? Math.round((matchedSkills.length / job.targetSkills.length) * 100)
+      : candidate.skillsLength > 0
       ? 75
       : 30;
 
   // 2. Experience Score (25%)
-  const jobTitleTokens = normalizeToken(job.title)
-    .split(/\s+/)
-    .filter((w) => w.length > 2);
-
   const relevantExperiences: string[] = [];
   for (const exp of candidate.experiences) {
-    const expText = normalizeToken(`${exp.title} ${exp.description ?? ""} ${exp.highlights.join(" ")}`);
-    const overlap = jobTitleTokens.filter((t) => expText.includes(t)).length;
-    const skillOverlap = matchedSkills.filter((sk) => tokenMatchesText(sk, expText)).length;
+    const overlap = job.jobTitleTokens.filter((t) => exp.expText.includes(t)).length;
+    const skillOverlap = matchedNormSkills.filter(
+      (norm) => norm.length > 0 && exp.expText.includes(norm)
+    ).length;
     if (overlap > 0 || skillOverlap > 0) {
       relevantExperiences.push(`${exp.title} at ${exp.company}`);
     }
@@ -159,13 +265,9 @@ export function calculateJobMatch(
 
   // 3. Education Score (15%)
   let educationScore = 40;
-  if (candidate.educations.length > 0) {
+  if (candidate.educationsLength > 0) {
     educationScore = 80;
-    const eduReq = normalizeToken(job.educationRequirements ?? "");
-    const eduCorpus = normalizeToken(
-      candidate.educations.map((e) => `${e.degree} ${e.fieldOfStudy ?? ""}`).join(" ")
-    );
-    if (!eduReq || eduReq.split(/\s+/).some((tok) => tok.length > 3 && eduCorpus.includes(tok))) {
+    if (!job.hasEduReq || job.eduReqTokens.some((tok) => candidate.eduCorpus.includes(tok))) {
       educationScore = 95;
     }
   }
@@ -173,10 +275,9 @@ export function calculateJobMatch(
   // 4. Project Relevance Score (10%)
   const relevantProjects: string[] = [];
   for (const proj of candidate.projects) {
-    const projText = normalizeToken(
-      `${proj.name} ${proj.description ?? ""} ${proj.technologies.join(" ")} ${proj.highlights.join(" ")}`
-    );
-    const skillHits = targetSkills.filter((sk) => tokenMatchesText(sk, projText)).length;
+    const skillHits = job.targetSkills.filter(
+      ({ norm }) => norm.length > 0 && proj.projText.includes(norm)
+    ).length;
     if (skillHits > 0) {
       relevantProjects.push(proj.name);
     }
@@ -187,20 +288,15 @@ export function calculateJobMatch(
       : Math.min(100, 40 + relevantProjects.length * 30);
 
   // 5. Keyword Coverage Score (10%)
-  const targetKeywords = Array.from(
-    new Set(
-      [...(job.keywords ?? []), ...(job.softSkills ?? [])].map((k) => k.trim()).filter(Boolean)
-    )
-  );
   let keywordHits = 0;
-  for (const kw of targetKeywords) {
-    if (tokenMatchesText(kw, candidateCorpus)) {
+  for (const { norm } of job.targetKeywords) {
+    if (norm.length > 0 && candidate.candidateCorpus.includes(norm)) {
       keywordHits++;
     }
   }
   const keywordScore =
-    targetKeywords.length > 0
-      ? Math.round((keywordHits / targetKeywords.length) * 100)
+    job.targetKeywords.length > 0
+      ? Math.round((keywordHits / job.targetKeywords.length) * 100)
       : Math.min(100, technicalSkillScore);
 
   const overallScore = Math.round(
@@ -218,7 +314,7 @@ export function calculateJobMatch(
   if (candidate.experiences.length === 0 && job.experienceLevel !== "INTERN") {
     gaps.push("No prior work experience entries added to your verified profile.");
   }
-  if (candidate.educations.length === 0) {
+  if (candidate.educationsLength === 0) {
     gaps.push("No education credentials listed on your profile.");
   }
 
@@ -243,10 +339,7 @@ export function calculateJobMatch(
 
   const prefs = candidate.preferences;
   if (prefs) {
-    if (
-      job.company &&
-      prefs.excludedCompanies?.some((c) => c.toLowerCase() === job.company!.toLowerCase())
-    ) {
+    if (job.companyLower !== null && candidate.excludedCompaniesLower.has(job.companyLower)) {
       eligibilityConcerns.push("Company is in your excluded companies list.");
     }
     if (
@@ -268,17 +361,15 @@ export function calculateJobMatch(
     if (prefs.targetSalaryMin && job.salaryMax && job.salaryMax < prefs.targetSalaryMin) {
       eligibilityConcerns.push("Listed maximum salary is below your minimum target.");
     }
-    const jobCorpus = `${job.title} ${job.description}`.toLowerCase();
-    const hitExcludedKw = prefs.excludedKeywords?.filter((kw) =>
-      jobCorpus.includes(kw.toLowerCase())
-    );
-    if (hitExcludedKw && hitExcludedKw.length > 0) {
-      eligibilityConcerns.push(`Contains excluded keyword(s): ${hitExcludedKw.join(", ")}`);
+    if (candidate.excludedKeywords.length > 0) {
+      const hitExcludedKw = candidate.excludedKeywords
+        .filter((kw) => job.jobCorpusLower.includes(kw.lower))
+        .map((kw) => kw.raw);
+      if (hitExcludedKw.length > 0) {
+        eligibilityConcerns.push(`Contains excluded keyword(s): ${hitExcludedKw.join(", ")}`);
+      }
     }
-    if (
-      job.company &&
-      prefs.preferredCompanies?.some((c) => c.toLowerCase() === job.company!.toLowerCase())
-    ) {
+    if (job.companyLower !== null && candidate.preferredCompaniesLower.has(job.companyLower)) {
       whyMatches.push(`Company (${job.company}) is in your preferred companies list.`);
     }
   }
@@ -292,7 +383,7 @@ export function calculateJobMatch(
   }
 
   const explanation = `Calculated transparently from your verified profile: ${matchedSkills.length}/${
-    targetSkills.length || 1
+    job.targetSkills.length || 1
   } target skills matched (${technicalSkillScore}%), ${relevantExperiences.length} relevant experience(s), and ${relevantProjects.length} relevant project(s). This is an internal ApplyX AI readiness indicator, not an employer ATS score.`;
 
   return {
@@ -315,4 +406,14 @@ export function calculateJobMatch(
     explanation,
     weightsUsed: { ...MATCH_WEIGHTS },
   };
+}
+
+export function calculateJobMatch(
+  candidate: CandidateMatchProfile,
+  job: JobMatchTarget
+): MatchBreakdown {
+  return calculatePreparedJobMatch(
+    prepareCandidateMatchProfile(candidate),
+    prepareJobMatchTarget(job)
+  );
 }

@@ -100,8 +100,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
           workMode: "ONSITE",
           applicationUrl: "https://example.com/shortco/1",
         },
-      ])
-      .mockResolvedValueOnce([]); // recentPublicJobs
+      ]); // No eligible profiles -> recentPublicJobs skipped
 
     await runWorldwideDiscovery({
       triggeredBy: "MANUAL",
@@ -135,9 +134,8 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
     expect(initialQuery.orderBy).toEqual({ lastVerifiedAt: "desc" });
     expect(initialQuery.select).not.toHaveProperty("description");
 
-    // Only 2 findMany calls total: existingPublicJobs + recentPublicJobs (NO selective description query)
-    expect(prismaMock.job.findMany).toHaveBeenCalledTimes(2);
-    expect(prismaMock.job.findMany.mock.calls[1]?.[0]?.take).toBe(60);
+    // Only 1 findMany call total: existingPublicJobs (NO selective description query, and recentPublicJobs skipped when no profiles match)
+    expect(prismaMock.job.findMany).toHaveBeenCalledTimes(1);
 
     // Refresh-only cross-source match batched into one updateMany
     const refreshCall = prismaMock.job.updateMany.mock.calls.find(
@@ -187,8 +185,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
           description:
             "Comprehensive existing description covering React, TypeScript, accessibility, performance profiling, testing, and design systems.",
         },
-      ])
-      .mockResolvedValueOnce([]); // recentPublicJobs
+      ]); // No eligible profiles -> recentPublicJobs skipped
 
     const longIncoming =
       "We are hiring a Backend Engineer in Bengaluru to design scalable distributed systems, PostgreSQL schemas, and resilient Node.js microservices.";
@@ -221,7 +218,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
       ],
     });
 
-    expect(prismaMock.job.findMany).toHaveBeenCalledTimes(3);
+    expect(prismaMock.job.findMany).toHaveBeenCalledTimes(2);
     const descQuery = prismaMock.job.findMany.mock.calls[1]?.[0];
     expect(descQuery).toEqual({
       where: { id: { in: ["cs-incomplete", "cs-rich"] } },
@@ -270,8 +267,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
           applicationUrl: "https://example.com/ref/2",
         },
       ])
-      .mockRejectedValueOnce(new Error("DB timeout on description lookup"))
-      .mockResolvedValueOnce([]); // recentPublicJobs
+      .mockRejectedValueOnce(new Error("DB timeout on description lookup")); // No eligible profiles -> recentPublicJobs skipped
 
     const summary = await runWorldwideDiscovery({
       triggeredBy: "MANUAL",
@@ -358,8 +354,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
           workMode: "ONSITE",
           applicationUrl: "https://example.com/r/2",
         },
-      ])
-      .mockResolvedValueOnce([]); // recentPublicJobs (short incoming -> no selective desc query)
+      ]); // No eligible profiles -> short incoming skips desc query & recentPublicJobs skipped
 
     // Bulk refresh fails; expiry updateMany succeeds
     prismaMock.job.updateMany
@@ -429,9 +424,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
   });
 
   it("caps concurrent persistence writes at PERSIST_CONCURRENCY=4 and isolates individual write failures", async () => {
-    prismaMock.job.findMany
-      .mockResolvedValueOnce([]) // existingPublicJobs
-      .mockResolvedValueOnce([]); // recentPublicJobs
+    prismaMock.job.findMany.mockResolvedValueOnce([]); // existingPublicJobs (no eligible profiles -> recentPublicJobs skipped)
 
     const jobs = Array.from({ length: 8 }, (_, i) =>
       makeJob({
@@ -497,9 +490,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
   });
 
   it("protects partial/failed adapters from stale expiry alongside batched refresh", async () => {
-    prismaMock.job.findMany
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([]);
+    prismaMock.job.findMany.mockResolvedValueOnce([]); // existingPublicJobs
 
     await runWorldwideDiscovery({
       triggeredBy: "MANUAL",
@@ -586,8 +577,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
       prismaMock.job.updateMany.mockResolvedValue({ count: 0 });
       prismaMock.job.findMany
         .mockResolvedValueOnce([existingRow])
-        .mockResolvedValueOnce([{ id: "shared-existing-id", description: "" }])
-        .mockResolvedValueOnce([]);
+        .mockResolvedValueOnce([{ id: "shared-existing-id", description: "" }]);
 
       await runWorldwideDiscovery({
         triggeredBy: "MANUAL",
@@ -628,8 +618,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
           applicationUrl: "https://example.com/err/1",
         },
       ])
-      .mockResolvedValueOnce([{ id: "cs-err-id", description: "" }])
-      .mockResolvedValueOnce([]); // recentPublicJobs
+      .mockResolvedValueOnce([{ id: "cs-err-id", description: "" }]); // No eligible profiles -> recentPublicJobs skipped
 
     prismaMock.job.update.mockRejectedValueOnce(new Error("Enrichment write failed"));
     prismaMock.job.upsert

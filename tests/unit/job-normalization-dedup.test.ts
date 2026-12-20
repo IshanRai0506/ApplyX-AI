@@ -251,7 +251,7 @@ describe("Stage 7B — Cross-source deduplication & freshness protection", () =>
       finishedAt: null,
     });
 
-    // Existing active public job originally from REMOTIVE (metadata query, selective desc query, recentPublicJobs query)
+    // Existing active public job originally from REMOTIVE (metadata query, selective desc query; no eligible profiles -> recentPublicJobs skipped)
     vi.spyOn(prisma.job, "findMany")
       .mockResolvedValueOnce([
         {
@@ -272,8 +272,7 @@ describe("Stage 7B — Cross-source deduplication & freshness protection", () =>
           id: "existing-job-uuid-1",
           description: "Existing detailed backend role description covering TypeScript and PostgreSQL.",
         } as never,
-      ])
-      .mockResolvedValueOnce([]);
+      ]);
 
     const updateSpy = vi.spyOn(prisma.job, "update").mockResolvedValue({} as never);
     const upsertSpy = vi.spyOn(prisma.job, "upsert").mockResolvedValue({} as never);

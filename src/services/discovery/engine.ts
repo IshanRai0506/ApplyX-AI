@@ -5,7 +5,11 @@ import {
   normalizeApplicationUrl,
   normalizeJobTitle,
 } from "@/lib/jobs/normalization";
-import { calculateJobMatch } from "@/services/matching/matcher";
+import {
+  calculatePreparedJobMatch,
+  prepareCandidateMatchProfile,
+  prepareJobMatchTarget,
+} from "@/services/matching/matcher";
 import { remotiveAdapter } from "./adapters/remotive";
 import { arbeitnowAdapter } from "./adapters/arbeitnow";
 import { remoteOkAdapter } from "./adapters/remoteok";
@@ -27,6 +31,66 @@ import {
 } from "./types";
 
 const PERSIST_CONCURRENCY = 4;
+const PROFILE_BATCH_SIZE = 25;
+
+const PROFILE_MATCH_SELECT = {
+  id: true,
+  userId: true,
+  summary: true,
+  skills: {
+    select: {
+      name: true,
+      category: true,
+    },
+  },
+  educations: {
+    select: {
+      institution: true,
+      degree: true,
+      fieldOfStudy: true,
+    },
+  },
+  experiences: {
+    select: {
+      company: true,
+      title: true,
+      description: true,
+      highlights: true,
+    },
+  },
+  projects: {
+    select: {
+      name: true,
+      description: true,
+      technologies: true,
+      highlights: true,
+    },
+  },
+  preferences: {
+    select: {
+      excludedCompanies: true,
+      preferredWorkModes: true,
+      preferredEmployment: true,
+      targetSalaryMin: true,
+      excludedKeywords: true,
+      preferredCompanies: true,
+    },
+  },
+} as const;
+
+const JOB_MATCH_SELECT = {
+  id: true,
+  title: true,
+  company: true,
+  country: true,
+  workMode: true,
+  employmentType: true,
+  salaryMax: true,
+  description: true,
+  skills: true,
+  requiredSkills: true,
+  experienceLevel: true,
+} as const;
 
 const ALLOWED_REFRESH_ERROR_TYPES = new Set<string>([
   "Error",
@@ -45,6 +109,14 @@ const ALLOWED_REFRESH_ERROR_TYPES = new Set<string>([
   "PrismaClientInitializationError",
   "PrismaClientValidationError",
 ]);
+
+function getSafeErrorType(err: unknown): string {
+  return err instanceof Error
+    ? ALLOWED_REFRESH_ERROR_TYPES.has(err.name)
+      ? err.name
+      : "Error"
+    : typeof err;
+}
 
 async function runWithConcurrency<T>(
   items: T[],
@@ -673,195 +745,237 @@ export async function runWorldwideDiscovery(options: {
     data: { isExpired: true },
   });
 
-  // Match recent active public jobs against enabled users
-  const recentPublicJobs = await prisma.job.findMany({
-    where: { isPublic: true, isExpired: false },
-    orderBy: { createdAt: "desc" },
-    take: 60,
-  });
+  // Match recent active public jobs against enabled users using keyset-paginated minimal projections
+  const baseProfileWhere = options.targetUserId
+    ? { userId: options.targetUserId }
+    : {
+        OR: [
+          { preferences: { is: { discoveryEnabled: true } } },
+          { preferences: { is: null } },
+        ],
+      };
 
-  const profiles = await prisma.profile.findMany({
-    where: options.targetUserId
-      ? { userId: options.targetUserId }
-      : {
-          OR: [
-            { preferences: { is: { discoveryEnabled: true } } },
-            { preferences: { is: null } },
-          ],
-        },
-    include: {
-      skills: true,
-      educations: true,
-      experiences: true,
-      projects: true,
-      preferences: true,
-    },
-  });
+  const fetchProfileBatch = (lastProfileId: string | null) => {
+    if (options.targetUserId) {
+      return prisma.profile.findMany({
+        where: baseProfileWhere,
+        take: 1,
+        select: PROFILE_MATCH_SELECT,
+      });
+    }
+    return prisma.profile.findMany({
+      where: {
+        ...baseProfileWhere,
+        ...(lastProfileId ? { id: { gt: lastProfileId } } : {}),
+      },
+      orderBy: { id: "asc" },
+      take: PROFILE_BATCH_SIZE,
+      select: PROFILE_MATCH_SELECT,
+    });
+  };
 
   let matchesCreated = 0;
+  let lastProfileId: string | null = null;
+  let batch = await fetchProfileBatch(null);
 
-  for (const profile of profiles) {
-    try {
-      const prefs = profile.preferences;
-      const computedMatches = recentPublicJobs
-        .filter(
-          (job) =>
-            !prefs?.excludedCompanies?.some(
-              (c) => c.toLowerCase() === job.company.toLowerCase()
+  if (batch.length > 0) {
+    const recentPublicJobs = await prisma.job.findMany({
+      where: { isPublic: true, isExpired: false },
+      orderBy: { createdAt: "desc" },
+      take: 60,
+      select: JOB_MATCH_SELECT,
+    });
+
+    // Prepare immutable job matching fields once per discovery run
+    const preparedJobs = recentPublicJobs.map((job) => ({
+      id: job.id,
+      target: prepareJobMatchTarget({
+        title: job.title,
+        company: job.company,
+        country: job.country,
+        workMode: job.workMode,
+        employmentType: job.employmentType,
+        salaryMax: job.salaryMax,
+        description: job.description,
+        skills: job.skills,
+        experienceLevel: job.experienceLevel,
+        technicalSkills: job.requiredSkills,
+      }),
+    }));
+
+    while (batch.length > 0) {
+      for (const profile of batch) {
+        let matchingSucceeded = false;
+
+        try {
+          // Prepare immutable candidate corpus once per profile
+          const preparedCandidate = prepareCandidateMatchProfile({
+            summary: profile.summary,
+            skills: profile.skills,
+            educations: profile.educations,
+            experiences: profile.experiences,
+            projects: profile.projects,
+            preferences: profile.preferences,
+          });
+
+          const computedMatches = preparedJobs
+            .filter(
+              (job) =>
+                job.target.companyLower === null ||
+                !preparedCandidate.excludedCompaniesLower.has(job.target.companyLower)
             )
-        )
-        .map((job) => {
-          const breakdown = calculateJobMatch(
-            {
-              summary: profile.summary,
-              skills: profile.skills,
-              educations: profile.educations,
-              experiences: profile.experiences,
-              projects: profile.projects,
-              preferences: prefs,
-            },
-            {
-              title: job.title,
-              company: job.company,
-              country: job.country,
-              workMode: job.workMode,
-              employmentType: job.employmentType,
-              salaryMax: job.salaryMax,
-              description: job.description,
-              skills: job.skills,
-              experienceLevel: job.experienceLevel,
-              technicalSkills: job.requiredSkills,
-            }
-          );
+            .map((job) => {
+              const breakdown = calculatePreparedJobMatch(preparedCandidate, job.target);
 
-          const updateData: DeterministicMatchUpdate = {
-            overallScore: breakdown.overallScore,
-            technicalSkillScore: breakdown.technicalSkillScore,
-            educationScore: breakdown.educationScore,
-            experienceScore: breakdown.experienceScore,
-            projectScore: breakdown.projectScore,
-            keywordScore: breakdown.keywordScore,
-            matchedSkills: breakdown.matchedSkills,
-            missingSkills: breakdown.missingSkills,
-            relevantProjects: breakdown.relevantProjects,
-            relevantExperiences: breakdown.relevantExperiences,
-            weightsUsed: breakdown.weightsUsed as object,
-          };
+              const updateData: DeterministicMatchUpdate = {
+                overallScore: breakdown.overallScore,
+                technicalSkillScore: breakdown.technicalSkillScore,
+                educationScore: breakdown.educationScore,
+                experienceScore: breakdown.experienceScore,
+                projectScore: breakdown.projectScore,
+                keywordScore: breakdown.keywordScore,
+                matchedSkills: breakdown.matchedSkills,
+                missingSkills: breakdown.missingSkills,
+                relevantProjects: breakdown.relevantProjects,
+                relevantExperiences: breakdown.relevantExperiences,
+                weightsUsed: breakdown.weightsUsed as object,
+              };
 
-          return {
-            jobId: job.id,
-            updateData,
-            createData: {
-              userId: profile.userId,
-              jobId: job.id,
-              ...updateData,
-              gaps: breakdown.gaps,
-              learningAreas: breakdown.learningAreas,
-              explanation: breakdown.explanation,
-            },
-          };
-        });
+              return {
+                jobId: job.id,
+                updateData,
+                createData: {
+                  userId: profile.userId,
+                  jobId: job.id,
+                  ...updateData,
+                  gaps: breakdown.gaps,
+                  learningAreas: breakdown.learningAreas,
+                  explanation: breakdown.explanation,
+                },
+              };
+            });
 
-      const userProcessedCount = await withUserDb(profile.userId, async (tx) => {
-        if (computedMatches.length > 0) {
-          const candidateJobIds = computedMatches.map((m) => m.jobId);
-          const existingMatches = await tx.jobMatch.findMany({
-            where: {
-              userId: profile.userId,
-              jobId: { in: candidateJobIds },
-            },
-            select: {
-              jobId: true,
-              overallScore: true,
-              technicalSkillScore: true,
-              educationScore: true,
-              experienceScore: true,
-              projectScore: true,
-              keywordScore: true,
-              matchedSkills: true,
-              missingSkills: true,
-              relevantProjects: true,
-              relevantExperiences: true,
-              weightsUsed: true,
-            },
-          });
-
-          const existingByJobId = new Map<string, ExistingJobMatchSnapshot>(
-            existingMatches.map((m) => [m.jobId, m])
-          );
-
-          const toCreate: Array<(typeof computedMatches)[number]["createData"]> = [];
-          const toUpdate: Array<{ jobId: string; updateData: DeterministicMatchUpdate }> = [];
-
-          for (const candidate of computedMatches) {
-            const existing = existingByJobId.get(candidate.jobId);
-            if (!existing) {
-              toCreate.push(candidate.createData);
-            } else if (hasDeterministicMatchChanged(existing, candidate.updateData)) {
-              // Preserve existing AI-enriched or prior explanation, gaps, and learningAreas on update
-              toUpdate.push({
-                jobId: candidate.jobId,
-                updateData: candidate.updateData,
+          const userProcessedCount = await withUserDb(profile.userId, async (tx) => {
+            if (computedMatches.length > 0) {
+              const candidateJobIds = computedMatches.map((m) => m.jobId);
+              const existingMatches = await tx.jobMatch.findMany({
+                where: {
+                  userId: profile.userId,
+                  jobId: { in: candidateJobIds },
+                },
+                select: {
+                  jobId: true,
+                  overallScore: true,
+                  technicalSkillScore: true,
+                  educationScore: true,
+                  experienceScore: true,
+                  projectScore: true,
+                  keywordScore: true,
+                  matchedSkills: true,
+                  missingSkills: true,
+                  relevantProjects: true,
+                  relevantExperiences: true,
+                  weightsUsed: true,
+                },
               });
+
+              const existingByJobId = new Map<string, ExistingJobMatchSnapshot>(
+                existingMatches.map((m) => [m.jobId, m])
+              );
+
+              const toCreate: Array<(typeof computedMatches)[number]["createData"]> = [];
+              const toUpdate: Array<{ jobId: string; updateData: DeterministicMatchUpdate }> = [];
+
+              for (const candidate of computedMatches) {
+                const existing = existingByJobId.get(candidate.jobId);
+                if (!existing) {
+                  toCreate.push(candidate.createData);
+                } else if (hasDeterministicMatchChanged(existing, candidate.updateData)) {
+                  // Preserve existing AI-enriched or prior explanation, gaps, and learningAreas on update
+                  toUpdate.push({
+                    jobId: candidate.jobId,
+                    updateData: candidate.updateData,
+                  });
+                }
+              }
+
+              if (toCreate.length > 0) {
+                await tx.jobMatch.createMany({
+                  data: toCreate,
+                  skipDuplicates: true,
+                });
+              }
+
+              for (const item of toUpdate) {
+                await tx.jobMatch.update({
+                  where: { userId_jobId: { userId: profile.userId, jobId: item.jobId } },
+                  data: item.updateData,
+                });
+              }
             }
-          }
 
-          if (toCreate.length > 0) {
-            await tx.jobMatch.createMany({
-              data: toCreate,
-              skipDuplicates: true,
-            });
-          }
-
-          for (const item of toUpdate) {
-            await tx.jobMatch.update({
-              where: { userId_jobId: { userId: profile.userId, jobId: item.jobId } },
-              data: item.updateData,
-            });
-          }
-        }
-
-        if (newJobs > 0) {
-          const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000);
-          const recentNotif = await tx.notification.findFirst({
-            where: {
-              userId: profile.userId,
-              title: "Daily Job Discovery Complete",
-              createdAt: { gte: twelveHoursAgo },
-            },
+            return computedMatches.length;
           });
-          if (!recentNotif) {
-            await tx.notification.create({
-              data: {
-                userId: profile.userId,
-                title: "Daily Job Discovery Complete",
-                message: `Discovered ${newJobs} new worldwide opportunities and updated your personalized compatibility scores.`,
-              },
+
+          matchesCreated += userProcessedCount;
+          matchingSucceeded = true;
+        } catch (matchErr) {
+          // Isolate per-user matching errors and report sanitized context without leaking PII or raw exception text
+          const errorType = getSafeErrorType(matchErr);
+          errors.push({
+            source: "MATCH_USER",
+            message: `Matching failed for a user (${errorType})`,
+          });
+          logger.warn("Per-user job matching failed", {
+            source: "MATCH_USER",
+            errorType,
+            reason: "User matching transaction failed",
+          });
+        }
+
+        // Send notification in a separate user-scoped transaction so notification failures cannot roll back committed matches
+        if (matchingSucceeded && newJobs > 0) {
+          try {
+            await withUserDb(profile.userId, async (tx) => {
+              const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000);
+              const recentNotif = await tx.notification.findFirst({
+                where: {
+                  userId: profile.userId,
+                  title: "Daily Job Discovery Complete",
+                  createdAt: { gte: twelveHoursAgo },
+                },
+              });
+              if (!recentNotif) {
+                await tx.notification.create({
+                  data: {
+                    userId: profile.userId,
+                    title: "Daily Job Discovery Complete",
+                    message: `Discovered ${newJobs} new worldwide opportunities and updated your personalized compatibility scores.`,
+                  },
+                });
+              }
+            });
+          } catch (notifErr) {
+            const errorType = getSafeErrorType(notifErr);
+            errors.push({
+              source: "MATCH_NOTIFICATION",
+              message: `Notification failed for a user (${errorType})`,
+            });
+            logger.warn("Per-user discovery notification failed", {
+              source: "MATCH_NOTIFICATION",
+              errorType,
+              reason: "User notification transaction failed",
             });
           }
         }
+      }
 
-        return computedMatches.length;
-      });
+      if (options.targetUserId || batch.length < PROFILE_BATCH_SIZE) {
+        break;
+      }
 
-      matchesCreated += userProcessedCount;
-    } catch (matchErr) {
-      // Isolate per-user matching errors and report sanitized context without leaking PII or raw exception text
-      const errorType =
-        matchErr instanceof Error
-          ? ALLOWED_REFRESH_ERROR_TYPES.has(matchErr.name)
-            ? matchErr.name
-            : "Error"
-          : typeof matchErr;
-      errors.push({
-        source: "MATCH_USER",
-        message: `Matching failed for a user (${errorType})`,
-      });
-      logger.warn("Per-user job matching failed", {
-        source: "MATCH_USER",
-        errorType,
-        reason: "User matching transaction failed",
-      });
+      lastProfileId = batch[batch.length - 1]!.id;
+      batch = await fetchProfileBatch(lastProfileId);
     }
   }
 

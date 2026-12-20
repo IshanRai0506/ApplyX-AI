@@ -283,7 +283,7 @@ describe("Stage 7D-A — Discovery engine integration & false-expiry protection"
       startedAt: new Date(),
       finishedAt: null,
     });
-    vi.spyOn(prisma.job, "findMany").mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    vi.spyOn(prisma.job, "findMany").mockResolvedValueOnce([]);
     vi.spyOn(prisma.job, "upsert").mockResolvedValue({ id: "j-new" } as never);
     const expireSpy = vi.spyOn(prisma.job, "updateMany").mockResolvedValueOnce({ count: 0 });
     vi.spyOn(prisma.profile, "findMany").mockResolvedValueOnce([]);
