@@ -253,6 +253,16 @@ export function deduplicateJobs(jobs: NormalizedJob[]): NormalizedJob[] {
   return result;
 }
 
+export class DiscoveryAlreadyRunningError extends Error {
+  constructor(
+    message = "A discovery run is already in progress. Please wait a few minutes."
+  ) {
+    super(message);
+    this.name = "DiscoveryAlreadyRunningError";
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
 export async function runWorldwideDiscovery(options: {
   triggeredBy: "CRON" | "MANUAL";
   targetUserId?: string;
@@ -268,7 +278,7 @@ export async function runWorldwideDiscovery(options: {
   });
 
   if (activeRun) {
-    throw new Error("A discovery run is already in progress. Please wait a few minutes.");
+    throw new DiscoveryAlreadyRunningError();
   }
 
   const adapters = options.adapters ?? DEFAULT_ADAPTERS;
@@ -280,9 +290,11 @@ export async function runWorldwideDiscovery(options: {
     },
   });
 
+  const errors: Array<{ source: string; message: string }> = [];
+  let finalizationAttempted = false;
+
   try {
   const sourceStatuses: Record<string, SourceStatusEntry> = {};
-  const errors: Array<{ source: string; message: string }> = [];
   const collected: NormalizedJob[] = [];
 
   const settled = await Promise.allSettled(
@@ -986,6 +998,7 @@ export async function runWorldwideDiscovery(options: {
       ? "PARTIAL"
       : "FAILED";
 
+  finalizationAttempted = true;
   await prisma.discoveryRun.update({
     where: { id: run.id },
     data: {
@@ -999,6 +1012,7 @@ export async function runWorldwideDiscovery(options: {
       finishedAt: new Date(),
     },
   });
+  finalizationAttempted = false;
 
   return {
     runId: run.id,
@@ -1011,21 +1025,45 @@ export async function runWorldwideDiscovery(options: {
     sourceStatuses,
   };
   } catch (err) {
-    await prisma.discoveryRun
-      .update({
-        where: { id: run.id },
-        data: {
-          status: "FAILED",
-          finishedAt: new Date(),
-          errors: [
-            {
-              source: "ENGINE",
-              message: err instanceof Error ? err.message : "Discovery run failed unexpectedly",
-            },
-          ],
-        },
-      })
-      .catch(() => {});
+    const errorType = getSafeErrorType(err);
+    const engineError = {
+      source: "ENGINE",
+      message: finalizationAttempted
+        ? `Discovery finalization failed (${errorType})`
+        : `Discovery run failed unexpectedly (${errorType})`,
+    };
+    const combinedErrors = [...errors, engineError];
+
+    logger.error("Discovery run failed", {
+      source: "ENGINE",
+      runId: run.id,
+      errorType,
+      phase: finalizationAttempted ? "FINALIZE" : "EXECUTE",
+      reason: finalizationAttempted
+        ? "Failed to finalize discovery run record"
+        : "Unexpected discovery execution error",
+    });
+
+    if (!finalizationAttempted) {
+      try {
+        await prisma.discoveryRun.update({
+          where: { id: run.id },
+          data: {
+            status: "FAILED",
+            finishedAt: new Date(),
+            errors: combinedErrors as object,
+          },
+        });
+      } catch (finalizeErr) {
+        logger.error("Failed to persist FAILED discovery run state", {
+          source: "ENGINE_FINALIZE",
+          runId: run.id,
+          errorType: getSafeErrorType(finalizeErr),
+          reason: "Could not update discovery run status after execution failure",
+        });
+      }
+    }
+
     throw err;
   }
 }

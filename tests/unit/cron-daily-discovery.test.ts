@@ -4,9 +4,13 @@ import { NextRequest } from "next/server";
 const mockRunWorldwideDiscovery = vi.hoisted(() => vi.fn());
 const mockGetEnv = vi.hoisted(() => vi.fn());
 
-vi.mock("@/services/discovery/engine", () => ({
-  runWorldwideDiscovery: mockRunWorldwideDiscovery,
-}));
+vi.mock("@/services/discovery/engine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/discovery/engine")>();
+  return {
+    ...actual,
+    runWorldwideDiscovery: mockRunWorldwideDiscovery,
+  };
+});
 
 vi.mock("@/lib/env", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/env")>();
@@ -17,6 +21,7 @@ vi.mock("@/lib/env", async (importOriginal) => {
 });
 
 import { GET } from "@/app/api/cron/daily-discovery/route";
+import { DiscoveryAlreadyRunningError } from "@/services/discovery/engine";
 
 describe("Stage 7E-F1 — daily-discovery CRON_SECRET constant-time auth", () => {
   const origCronSecret = process.env.CRON_SECRET;
@@ -83,5 +88,82 @@ describe("Stage 7E-F1 — daily-discovery CRON_SECRET constant-time auth", () =>
     expect(json.ok).toBe(true);
     expect(json.summary.runId).toBe("run-1");
     expect(mockRunWorldwideDiscovery).toHaveBeenCalledWith({ triggeredBy: "CRON" });
+  });
+
+  it("returns 409 for typed overlap-lock conflict without leaking internals", async () => {
+    process.env.CRON_SECRET = "test-cron-secret-value-123456";
+    mockRunWorldwideDiscovery.mockRejectedValueOnce(new DiscoveryAlreadyRunningError());
+
+    const res = await GET(
+      new NextRequest("http://localhost/api/cron/daily-discovery", {
+        headers: { authorization: "Bearer test-cron-secret-value-123456" },
+      })
+    );
+    expect(res.status).toBe(409);
+    const json = await res.json();
+    expect(json.ok).toBe(false);
+    expect(json.error).toBe("A discovery run is already in progress.");
+  });
+
+  it("returns 200 with partial=true and full summary for PARTIAL runs", async () => {
+    process.env.CRON_SECRET = "test-cron-secret-value-123456";
+    mockRunWorldwideDiscovery.mockResolvedValueOnce({
+      runId: "run-partial",
+      status: "PARTIAL",
+      jobsFound: 8,
+      newJobs: 1,
+    });
+
+    const res = await GET(
+      new NextRequest("http://localhost/api/cron/daily-discovery", {
+        headers: { authorization: "Bearer test-cron-secret-value-123456" },
+      })
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.partial).toBe(true);
+    expect(json.summary.status).toBe("PARTIAL");
+  });
+
+  it("returns 500 with ok=false and preserves summary for FAILED runs", async () => {
+    process.env.CRON_SECRET = "test-cron-secret-value-123456";
+    mockRunWorldwideDiscovery.mockResolvedValueOnce({
+      runId: "run-failed",
+      status: "FAILED",
+      jobsFound: 0,
+      newJobs: 0,
+    });
+
+    const res = await GET(
+      new NextRequest("http://localhost/api/cron/daily-discovery", {
+        headers: { authorization: "Bearer test-cron-secret-value-123456" },
+      })
+    );
+    expect(res.status).toBe(500);
+    const json = await res.json();
+    expect(json.ok).toBe(false);
+    expect(json.summary.status).toBe("FAILED");
+    expect(json.error).toBe("Scheduled discovery run failed.");
+  });
+
+  it("returns generic 500 without exposing raw exception text for unexpected errors", async () => {
+    process.env.CRON_SECRET = "test-cron-secret-value-123456";
+    mockRunWorldwideDiscovery.mockRejectedValueOnce(
+      new Error("postgresql://user:secret-password@host/db connection lost")
+    );
+
+    const res = await GET(
+      new NextRequest("http://localhost/api/cron/daily-discovery", {
+        headers: { authorization: "Bearer test-cron-secret-value-123456" },
+      })
+    );
+    expect(res.status).toBe(500);
+    const raw = await res.text();
+    const json = JSON.parse(raw);
+    expect(json.ok).toBe(false);
+    expect(json.error).toBe("Scheduled discovery failed.");
+    expect(raw).not.toContain("secret-password");
+    expect(raw).not.toContain("postgresql://");
   });
 });

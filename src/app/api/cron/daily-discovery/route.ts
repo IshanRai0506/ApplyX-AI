@@ -1,7 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { getEnv, isConfiguredSecret } from "@/lib/env";
-import { runWorldwideDiscovery } from "@/services/discovery/engine";
+import {
+  DiscoveryAlreadyRunningError,
+  runWorldwideDiscovery,
+} from "@/services/discovery/engine";
 
 function safeSecretEquals(actual: string | null, expected: string): boolean {
   if (!actual) return false;
@@ -26,10 +29,31 @@ export async function GET(request: NextRequest) {
 
   try {
     const summary = await runWorldwideDiscovery({ triggeredBy: "CRON" });
-    return NextResponse.json({ ok: true, summary });
+
+    if (summary.status === "FAILED") {
+      return NextResponse.json(
+        { ok: false, error: "Scheduled discovery run failed.", summary },
+        { status: 500 }
+      );
+    }
+
+    if (summary.status === "PARTIAL") {
+      // Return 2xx so Vercel Cron does not trigger blind retries into the overlap lock,
+      // while explicitly signaling partial completion for monitoring.
+      return NextResponse.json({ ok: true, partial: true, summary }, { status: 200 });
+    }
+
+    return NextResponse.json({ ok: true, summary }, { status: 200 });
   } catch (err) {
+    if (err instanceof DiscoveryAlreadyRunningError) {
+      return NextResponse.json(
+        { ok: false, error: "A discovery run is already in progress." },
+        { status: 409 }
+      );
+    }
+
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Scheduled discovery failed." },
+      { ok: false, error: "Scheduled discovery failed." },
       { status: 500 }
     );
   }
