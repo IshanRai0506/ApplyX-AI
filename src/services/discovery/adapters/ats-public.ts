@@ -2,11 +2,16 @@ import { classifyJobLocation, parseSafeDate } from "@/lib/jobs/location-and-cate
 import { parseSalaryInfo, type ParsedSalaryInfo } from "@/lib/jobs/normalization";
 import { isSafeHttpUrl } from "@/lib/utils";
 import { getConfiguredBoards } from "../boards";
-import { fetchJsonWithRetry, type HttpJsonResult } from "../http";
+import {
+  fetchJsonWithRetry,
+  isCancellationRequested,
+  type HttpJsonResult,
+} from "../http";
 import {
   inferEmploymentType,
   inferExperienceLevel,
   stripHtml,
+  type AdapterFetchContext,
   type AdapterResult,
   type BoardDiagnostic,
   type JobSourceAdapter,
@@ -142,14 +147,29 @@ export function prioritizeAndCapJobs(
 async function mapWithConcurrency<T, R>(
   items: T[],
   concurrency: number,
-  worker: (item: T) => Promise<R>
+  worker: (item: T) => Promise<R>,
+  options?: {
+    signal?: AbortSignal;
+    deadlineAt?: number;
+    onSkipped?: (item: T, index: number) => R;
+  }
 ): Promise<R[]> {
+  if (items.length === 0) return [];
   const results = new Array<R>(items.length);
   let nextIndex = 0;
+
+  const isCancelled = () =>
+    isCancellationRequested(options?.signal, options?.deadlineAt);
 
   const runWorker = async () => {
     while (nextIndex < items.length) {
       const current = nextIndex++;
+      if (isCancelled()) {
+        if (options?.onSkipped) {
+          results[current] = options.onSkipped(items[current]!, current);
+        }
+        continue;
+      }
       results[current] = await worker(items[current]!);
     }
   };
@@ -261,7 +281,8 @@ async function runAtsBoardAdapter<T>(
     res: HttpJsonResult<T>;
     map: (data: T) => NormalizedJob[] | Promise<NormalizedJob[]>;
   }>,
-  concurrency = ATS_BOARD_CONCURRENCY
+  concurrency = ATS_BOARD_CONCURRENCY,
+  context?: AdapterFetchContext
 ): Promise<AdapterResult> {
   if (boards.length === 0) {
     return { jobs: [], status: "UNCONFIGURED" };
@@ -301,6 +322,18 @@ async function runAtsBoardAdapter<T>(
           },
         };
       }
+    },
+    {
+      signal: context?.signal,
+      deadlineAt: context?.deadlineAt,
+      onSkipped: (board): BoardOutcome => ({
+        ok: false,
+        error: {
+          board,
+          kind: "CANCELLED",
+          message: "Cancelled before board request started",
+        },
+      }),
     }
   );
 
@@ -339,12 +372,15 @@ async function runAtsBoardAdapter<T>(
 
 export const greenhouseAdapter: JobSourceAdapter = {
   name: "GREENHOUSE",
-  async fetchJobsWithMeta(): Promise<AdapterResult> {
+  async fetchJobsWithMeta(context?: AdapterFetchContext): Promise<AdapterResult> {
     const boards = getConfiguredBoards("greenhouse", process.env.GREENHOUSE_BOARDS);
-    return runAtsBoardAdapter<{ jobs?: GreenhouseJob[] }>(boards, async (board) => ({
-      res: await fetchJsonWithRetry<{ jobs?: GreenhouseJob[] }>(
-        `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`
-      ),
+    return runAtsBoardAdapter<{ jobs?: GreenhouseJob[] }>(
+      boards,
+      async (board) => ({
+        res: await fetchJsonWithRetry<{ jobs?: GreenhouseJob[] }>(
+          `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`,
+          { signal: context?.signal, deadlineAt: context?.deadlineAt }
+        ),
       map: (data) => {
         const list = Array.isArray(data?.jobs) ? data.jobs : [];
         const out: NormalizedJob[] = [];
@@ -385,7 +421,10 @@ export const greenhouseAdapter: JobSourceAdapter = {
         }
         return prioritizeAndCapJobs(out);
       },
-    }));
+      }),
+      ATS_BOARD_CONCURRENCY,
+      context
+    );
   },
   async fetchJobs(): Promise<NormalizedJob[]> {
     const res = await this.fetchJobsWithMeta!();
@@ -396,12 +435,15 @@ export const greenhouseAdapter: JobSourceAdapter = {
 
 export const leverAdapter: JobSourceAdapter = {
   name: "LEVER",
-  async fetchJobsWithMeta(): Promise<AdapterResult> {
+  async fetchJobsWithMeta(context?: AdapterFetchContext): Promise<AdapterResult> {
     const boards = getConfiguredBoards("lever", process.env.LEVER_BOARDS);
-    return runAtsBoardAdapter<LeverPosting[]>(boards, async (company) => ({
-      res: await fetchJsonWithRetry<LeverPosting[]>(
-        `https://api.lever.co/v0/postings/${company}?mode=json`
-      ),
+    return runAtsBoardAdapter<LeverPosting[]>(
+      boards,
+      async (company) => ({
+        res: await fetchJsonWithRetry<LeverPosting[]>(
+          `https://api.lever.co/v0/postings/${company}?mode=json`,
+          { signal: context?.signal, deadlineAt: context?.deadlineAt }
+        ),
       map: (list) => {
         const items = Array.isArray(list) ? list : [];
         const out: NormalizedJob[] = [];
@@ -447,7 +489,10 @@ export const leverAdapter: JobSourceAdapter = {
         }
         return prioritizeAndCapJobs(out);
       },
-    }));
+      }),
+      ATS_BOARD_CONCURRENCY,
+      context
+    );
   },
   async fetchJobs(): Promise<NormalizedJob[]> {
     const res = await this.fetchJobsWithMeta!();
@@ -458,12 +503,15 @@ export const leverAdapter: JobSourceAdapter = {
 
 export const ashbyAdapter: JobSourceAdapter = {
   name: "ASHBY",
-  async fetchJobsWithMeta(): Promise<AdapterResult> {
+  async fetchJobsWithMeta(context?: AdapterFetchContext): Promise<AdapterResult> {
     const boards = getConfiguredBoards("ashby", process.env.ASHBY_BOARDS);
-    return runAtsBoardAdapter<{ jobs?: AshbyJob[] }>(boards, async (board) => ({
-      res: await fetchJsonWithRetry<{ jobs?: AshbyJob[] }>(
-        `https://api.ashbyhq.com/posting-api/job-board/${board}?includeCompensation=true`
-      ),
+    return runAtsBoardAdapter<{ jobs?: AshbyJob[] }>(
+      boards,
+      async (board) => ({
+        res: await fetchJsonWithRetry<{ jobs?: AshbyJob[] }>(
+          `https://api.ashbyhq.com/posting-api/job-board/${board}?includeCompensation=true`,
+          { signal: context?.signal, deadlineAt: context?.deadlineAt }
+        ),
       map: (data) => {
         const items = Array.isArray(data?.jobs) ? data.jobs : [];
         const out: NormalizedJob[] = [];
@@ -518,7 +566,10 @@ export const ashbyAdapter: JobSourceAdapter = {
         }
         return prioritizeAndCapJobs(out);
       },
-    }));
+      }),
+      ATS_BOARD_CONCURRENCY,
+      context
+    );
   },
   async fetchJobs(): Promise<NormalizedJob[]> {
     const res = await this.fetchJobsWithMeta!();
@@ -529,12 +580,15 @@ export const ashbyAdapter: JobSourceAdapter = {
 
 export const workableAdapter: JobSourceAdapter = {
   name: "WORKABLE",
-  async fetchJobsWithMeta(): Promise<AdapterResult> {
+  async fetchJobsWithMeta(context?: AdapterFetchContext): Promise<AdapterResult> {
     const accounts = getConfiguredBoards("workable", process.env.WORKABLE_BOARDS);
-    return runAtsBoardAdapter<{ jobs?: WorkableJob[] }>(accounts, async (account) => ({
-      res: await fetchJsonWithRetry<{ jobs?: WorkableJob[] }>(
-        `https://apply.workable.com/api/v1/widget/accounts/${account}?details=true`
-      ),
+    return runAtsBoardAdapter<{ jobs?: WorkableJob[] }>(
+      accounts,
+      async (account) => ({
+        res: await fetchJsonWithRetry<{ jobs?: WorkableJob[] }>(
+          `https://apply.workable.com/api/v1/widget/accounts/${account}?details=true`,
+          { signal: context?.signal, deadlineAt: context?.deadlineAt }
+        ),
       map: (data) => {
         const items = Array.isArray(data?.jobs) ? data.jobs : [];
         const out: NormalizedJob[] = [];
@@ -585,7 +639,10 @@ export const workableAdapter: JobSourceAdapter = {
         }
         return prioritizeAndCapJobs(out);
       },
-    }));
+      }),
+      ATS_BOARD_CONCURRENCY,
+      context
+    );
   },
   async fetchJobs(): Promise<NormalizedJob[]> {
     const res = await this.fetchJobsWithMeta!();
@@ -616,12 +673,16 @@ function combineSmartRecruitersSections(detail: SmartRecruitersPostingDetail | n
 
 export const smartRecruitersAdapter: JobSourceAdapter = {
   name: "SMARTRECRUITERS",
-  async fetchJobsWithMeta(): Promise<AdapterResult> {
+  async fetchJobsWithMeta(context?: AdapterFetchContext): Promise<AdapterResult> {
     const companies = getConfiguredBoards("smartrecruiters", process.env.SMARTRECRUITERS_BOARDS);
-    return runAtsBoardAdapter<{ content?: SmartRecruitersPosting[] }>(companies, async (company) => ({
-      res: await fetchJsonWithRetry<{ content?: SmartRecruitersPosting[] }>(
-        `https://api.smartrecruiters.com/v1/companies/${company}/postings?limit=20`
-      ),
+    const detailCancelledBoards: string[] = [];
+    const result = await runAtsBoardAdapter<{ content?: SmartRecruitersPosting[] }>(
+      companies,
+      async (company) => ({
+        res: await fetchJsonWithRetry<{ content?: SmartRecruitersPosting[] }>(
+          `https://api.smartrecruiters.com/v1/companies/${company}/postings?limit=20`,
+          { signal: context?.signal, deadlineAt: context?.deadlineAt }
+        ),
       map: async (data) => {
         const rawItems = Array.isArray(data?.content) ? data.content.slice(0, 20) : [];
         const validItems: SmartRecruitersPosting[] = [];
@@ -635,6 +696,7 @@ export const smartRecruitersAdapter: JobSourceAdapter = {
           validItems.push(item);
         }
 
+        let detailCancelled = false;
         const details = await mapWithConcurrency(
           validItems,
           SMARTRECRUITERS_DETAIL_CONCURRENCY,
@@ -643,14 +705,32 @@ export const smartRecruitersAdapter: JobSourceAdapter = {
               const detailRes = await fetchJsonWithRetry<SmartRecruitersPostingDetail>(
                 `https://api.smartrecruiters.com/v1/companies/${company}/postings/${encodeURIComponent(
                   posting.id
-                )}`
+                )}`,
+                { signal: context?.signal, deadlineAt: context?.deadlineAt }
               );
-              return detailRes.ok ? detailRes.data : null;
+              if (!detailRes.ok) {
+                if (detailRes.kind === "CANCELLED") {
+                  detailCancelled = true;
+                }
+                return null;
+              }
+              return detailRes.data;
             } catch {
               return null;
             }
+          },
+          {
+            signal: context?.signal,
+            deadlineAt: context?.deadlineAt,
+            onSkipped: () => {
+              detailCancelled = true;
+              return null;
+            },
           }
         );
+        if (detailCancelled) {
+          detailCancelledBoards.push(company);
+        }
 
         const out: NormalizedJob[] = [];
         for (let i = 0; i < validItems.length; i++) {
@@ -716,7 +796,37 @@ export const smartRecruitersAdapter: JobSourceAdapter = {
         }
         return out;
       },
-    }), 1);
+      }),
+      1,
+      context
+    );
+    if (
+      detailCancelledBoards.length > 0 &&
+      (result.status === "OK" || result.status === "PARTIAL")
+    ) {
+      const boardErrors: BoardDiagnostic[] = [
+        ...(result.boardErrors ?? []),
+        ...detailCancelledBoards.map((board) => ({
+          board,
+          kind: "CANCELLED",
+          message: "Cancelled before all detail requests completed",
+        })),
+      ];
+      const summary = boardErrors
+        .slice(0, 3)
+        .map((b) => `${b.board}: ${b.message}`)
+        .join("; ");
+      return {
+        ...result,
+        status: "PARTIAL",
+        boardErrors,
+        error:
+          boardErrors.length > 3
+            ? `${summary} (+${boardErrors.length - 3} more)`
+            : summary,
+      };
+    }
+    return result;
   },
   async fetchJobs(): Promise<NormalizedJob[]> {
     const res = await this.fetchJobsWithMeta!();

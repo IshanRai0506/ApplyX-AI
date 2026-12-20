@@ -3,6 +3,7 @@ export type HttpErrorKind =
   | "HTTP_TRANSIENT"
   | "RATE_LIMITED"
   | "TIMEOUT"
+  | "CANCELLED"
   | "NETWORK"
   | "INVALID_JSON";
 
@@ -24,6 +25,8 @@ export interface FetchJsonRetryOptions {
   maxRetries?: number;
   baseDelayMs?: number;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
+  deadlineAt?: number;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
@@ -34,8 +37,86 @@ const DEFAULT_MAX_RETRIES = 1;
 const DEFAULT_BASE_DELAY_MS = 250;
 const MAX_RETRY_DELAY_MS = 5_000;
 
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export function isCancellationRequested(
+  signal?: AbortSignal,
+  deadlineAt?: number
+): boolean {
+  return Boolean(signal?.aborted) || (deadlineAt !== undefined && Date.now() >= deadlineAt);
+}
+
+function defaultSleepWithSignal(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) {
+    return Promise.resolve(!signal?.aborted);
+  }
+  if (signal?.aborted) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function sleepBeforeRetry(
+  ms: number,
+  customSleep: ((delayMs: number) => Promise<void>) | undefined,
+  signal: AbortSignal | undefined,
+  deadlineAt: number | undefined
+): Promise<boolean> {
+  if (isCancellationRequested(signal, deadlineAt)) {
+    return false;
+  }
+  if (deadlineAt !== undefined && ms >= deadlineAt - Date.now()) {
+    return false;
+  }
+
+  if (!customSleep) {
+    const completed = await defaultSleepWithSignal(ms, signal);
+    return completed && !isCancellationRequested(signal, deadlineAt);
+  }
+
+  if (!signal) {
+    await customSleep(ms);
+    return !isCancellationRequested(signal, deadlineAt);
+  }
+
+  let onAbort: (() => void) | undefined;
+  try {
+    // Promise.race cannot cancel an arbitrary custom sleep implementation whose
+    // API accepts no AbortSignal; attach a rejection handler so a rejection
+    // after abort cannot become an unhandled promise rejection.
+    const sleepPromise = customSleep(ms).then(
+      () => true,
+      (err) => {
+        if (signal.aborted) {
+          return false;
+        }
+        throw err;
+      }
+    );
+    if (signal.aborted) {
+      return false;
+    }
+    const completed = await Promise.race([
+      sleepPromise,
+      new Promise<boolean>((resolve) => {
+        onAbort = () => resolve(false);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+    return completed && !isCancellationRequested(signal, deadlineAt);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
 }
 
 export function parseRetryAfterMs(headerValue: string | null): number | null {
@@ -85,9 +166,19 @@ export async function fetchJsonWithRetry<T>(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
+  const externalSignal = options.signal;
+  const deadlineAt = options.deadlineAt;
   const fetchFn = options.fetchImpl ?? fetch;
-  const sleepFn = options.sleep ?? defaultSleep;
+  const customSleep = options.sleep;
   const randomFn = options.random ?? Math.random;
+
+  if (isCancellationRequested(externalSignal, deadlineAt)) {
+    return {
+      ok: false,
+      kind: "CANCELLED",
+      message: "Request cancelled",
+    };
+  }
 
   let lastError: HttpJsonResult<T> = {
     ok: false,
@@ -96,12 +187,53 @@ export async function fetchJsonWithRetry<T>(
   };
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (isCancellationRequested(externalSignal, deadlineAt)) {
+      return {
+        ok: false,
+        kind: "CANCELLED",
+        message: "Request cancelled",
+      };
+    }
+
+    const remainingMs =
+      deadlineAt !== undefined ? deadlineAt - Date.now() : timeoutMs;
+    if (deadlineAt !== undefined && remainingMs <= 0) {
+      return {
+        ok: false,
+        kind: "CANCELLED",
+        message: "Request cancelled",
+      };
+    }
+
+    const effectiveTimeoutMs =
+      deadlineAt !== undefined
+        ? Math.max(1, Math.min(timeoutMs, remainingMs))
+        : timeoutMs;
+
     const controller = new AbortController();
     let timedOut = false;
+    let externallyCancelled = false;
+
+    const onExternalAbort = () => {
+      externallyCancelled = true;
+      controller.abort();
+    };
+
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        return {
+          ok: false,
+          kind: "CANCELLED",
+          message: "Request cancelled",
+        };
+      }
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    }, effectiveTimeoutMs);
 
     try {
       const res = await fetchFn(url, {
@@ -120,7 +252,27 @@ export async function fetchJsonWithRetry<T>(
             message: `HTTP ${res.status}`,
           };
           if (attempt < maxRetries) {
-            await sleepFn(computeBackoffMs(attempt, baseDelayMs, retryAfter, randomFn));
+            if (isCancellationRequested(externalSignal, deadlineAt)) {
+              return {
+                ok: false,
+                kind: "CANCELLED",
+                message: "Request cancelled",
+              };
+            }
+            const delayMs = computeBackoffMs(attempt, baseDelayMs, retryAfter, randomFn);
+            const shouldContinue = await sleepBeforeRetry(
+              delayMs,
+              customSleep,
+              externalSignal,
+              deadlineAt
+            );
+            if (!shouldContinue) {
+              return {
+                ok: false,
+                kind: "CANCELLED",
+                message: "Request cancelled",
+              };
+            }
             continue;
           }
           return lastError;
@@ -143,6 +295,17 @@ export async function fetchJsonWithRetry<T>(
           data,
         };
       } catch {
+        if (
+          externallyCancelled ||
+          externalSignal?.aborted ||
+          (deadlineAt !== undefined && Date.now() >= deadlineAt)
+        ) {
+          return {
+            ok: false,
+            kind: "CANCELLED",
+            message: "Request cancelled",
+          };
+        }
         // Invalid JSON is not a transient network error - never retry
         return {
           ok: false,
@@ -152,6 +315,21 @@ export async function fetchJsonWithRetry<T>(
         };
       }
     } catch (err) {
+      if (externallyCancelled || externalSignal?.aborted) {
+        return {
+          ok: false,
+          kind: "CANCELLED",
+          message: "Request cancelled",
+        };
+      }
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        return {
+          ok: false,
+          kind: "CANCELLED",
+          message: "Request cancelled",
+        };
+      }
+
       const isAbort =
         timedOut ||
         (err instanceof Error && err.name === "AbortError");
@@ -159,19 +337,35 @@ export async function fetchJsonWithRetry<T>(
         ok: false,
         kind: isAbort ? "TIMEOUT" : "NETWORK",
         message: isAbort
-          ? `Request timed out after ${timeoutMs}ms`
+          ? `Request timed out after ${effectiveTimeoutMs}ms`
           : err instanceof Error
           ? err.message
           : "Network request failed",
       };
 
       if (attempt < maxRetries) {
-        await sleepFn(computeBackoffMs(attempt, baseDelayMs, null, randomFn));
+        const delayMs = computeBackoffMs(attempt, baseDelayMs, null, randomFn);
+        const shouldContinue = await sleepBeforeRetry(
+          delayMs,
+          customSleep,
+          externalSignal,
+          deadlineAt
+        );
+        if (!shouldContinue) {
+          return {
+            ok: false,
+            kind: "CANCELLED",
+            message: "Request cancelled",
+          };
+        }
         continue;
       }
       return lastError;
     } finally {
       clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
   }
 

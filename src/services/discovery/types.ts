@@ -41,10 +41,15 @@ export interface AdapterResult {
   error?: string;
 }
 
+export interface AdapterFetchContext {
+  signal?: AbortSignal;
+  deadlineAt?: number;
+}
+
 export interface JobSourceAdapter {
   name: string;
   fetchJobs: () => Promise<NormalizedJob[]>;
-  fetchJobsWithMeta?: () => Promise<AdapterResult>;
+  fetchJobsWithMeta?: (context?: AdapterFetchContext) => Promise<AdapterResult>;
 }
 
 export function stripHtml(html: string): string {

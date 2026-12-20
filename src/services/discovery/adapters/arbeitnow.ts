@@ -7,6 +7,7 @@ import {
   inferEmploymentType,
   inferExperienceLevel,
   stripHtml,
+  type AdapterFetchContext,
   type AdapterResult,
   type JobSourceAdapter,
   type NormalizedJob,
@@ -27,10 +28,14 @@ interface ArbeitnowJob {
 
 export const arbeitnowAdapter: JobSourceAdapter = {
   name: "ARBEITNOW",
-  async fetchJobsWithMeta(): Promise<AdapterResult> {
+  async fetchJobsWithMeta(context?: AdapterFetchContext): Promise<AdapterResult> {
     const res = await fetchJsonWithRetry<{ data?: ArbeitnowJob[] }>(
       "https://www.arbeitnow.com/api/job-board-api",
-      { headers: { "User-Agent": "ApplyX-AI-Discovery/1.0" } }
+      {
+        headers: { "User-Agent": "ApplyX-AI-Discovery/1.0" },
+        signal: context?.signal,
+        deadlineAt: context?.deadlineAt,
+      }
     );
     if (!res.ok) {
       return {
