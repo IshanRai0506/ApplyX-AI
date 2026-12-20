@@ -251,7 +251,7 @@ describe("Stage 7B — Cross-source deduplication & freshness protection", () =>
       finishedAt: null,
     });
 
-    // Existing active public job originally from REMOTIVE
+    // Existing active public job originally from REMOTIVE (metadata query, selective desc query, recentPublicJobs query)
     vi.spyOn(prisma.job, "findMany")
       .mockResolvedValueOnce([
         {
@@ -265,6 +265,12 @@ describe("Stage 7B — Cross-source deduplication & freshness protection", () =>
           location: "Bengaluru, India",
           workMode: "ONSITE",
           applicationUrl: "https://boards.greenhouse.io/acme/jobs/123",
+        } as never,
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: "existing-job-uuid-1",
+          description: "Existing detailed backend role description covering TypeScript and PostgreSQL.",
         } as never,
       ])
       .mockResolvedValueOnce([]);

@@ -379,51 +379,67 @@ describe("Stage 7D-E Part 2 — Improvement D: Cross-Source Description Enrichme
     prismaMock.discoveryRun.create.mockResolvedValueOnce({ id: "run-1" });
     prismaMock.discoveryRun.update.mockResolvedValueOnce({ id: "run-1" });
 
-    // Existing DB rows (same canonical key via company+title+location+url)
-    prismaMock.job.findMany.mockResolvedValueOnce([
-      {
-        id: "existing-empty-id",
-        title: "Backend Engineer",
-        company: "AlphaTech",
-        location: "Bengaluru, India",
-        applicationUrl: "https://jobs.example.com/alphatech/1",
-        source: "WORKABLE",
-        sourceId: "alphatech:wk1",
-        description: "",
-      },
-      {
-        id: "existing-title-only-id",
-        title: "Product Analyst",
-        company: "BetaCorp",
-        location: "Mumbai, India",
-        applicationUrl: "https://jobs.example.com/betacorp/2",
-        source: "GREENHOUSE",
-        sourceId: "betacorp:gh2",
-        description: "product analyst",
-      },
-      {
-        id: "existing-rich-id",
-        title: "Platform Engineer",
-        company: "GammaLabs",
-        location: "Pune, India",
-        applicationUrl: "https://jobs.example.com/gammalabs/3",
-        source: "GREENHOUSE",
-        sourceId: "gammalabs:gh3",
-        description:
-          "Detailed existing description for Platform Engineer in Pune covering Kubernetes, Terraform, observability, and multi-region reliability.",
-      },
-      {
-        id: "existing-equal-id",
-        title: "Data Engineer",
-        company: "DeltaAI",
-        location: "Hyderabad, India",
-        applicationUrl: "https://jobs.example.com/deltaai/4",
-        source: "LEVER",
-        sourceId: "deltaai:lv4",
-        description:
-          "Existing comprehensive Data Engineer description in Hyderabad covering Python, Airflow, Snowflake, and streaming ingestion pipelines.",
-      },
-    ]);
+    // 1. Existing DB metadata rows (no description selected in initial query)
+    prismaMock.job.findMany
+      .mockResolvedValueOnce([
+        {
+          id: "existing-empty-id",
+          title: "Backend Engineer",
+          company: "AlphaTech",
+          location: "Bengaluru, India",
+          applicationUrl: "https://jobs.example.com/alphatech/1",
+          source: "WORKABLE",
+          sourceId: "alphatech:wk1",
+        },
+        {
+          id: "existing-title-only-id",
+          title: "Product Analyst",
+          company: "BetaCorp",
+          location: "Mumbai, India",
+          applicationUrl: "https://jobs.example.com/betacorp/2",
+          source: "GREENHOUSE",
+          sourceId: "betacorp:gh2",
+        },
+        {
+          id: "existing-rich-id",
+          title: "Platform Engineer",
+          company: "GammaLabs",
+          location: "Pune, India",
+          applicationUrl: "https://jobs.example.com/gammalabs/3",
+          source: "GREENHOUSE",
+          sourceId: "gammalabs:gh3",
+        },
+        {
+          id: "existing-equal-id",
+          title: "Data Engineer",
+          company: "DeltaAI",
+          location: "Hyderabad, India",
+          applicationUrl: "https://jobs.example.com/deltaai/4",
+          source: "LEVER",
+          sourceId: "deltaai:lv4",
+        },
+      ])
+      // 2. Selective description query for qualifying cross-source matches
+      .mockResolvedValueOnce([
+        {
+          id: "existing-empty-id",
+          description: "",
+        },
+        {
+          id: "existing-title-only-id",
+          description: "product analyst",
+        },
+        {
+          id: "existing-rich-id",
+          description:
+            "Detailed existing description for Platform Engineer in Pune covering Kubernetes, Terraform, observability, and multi-region reliability.",
+        },
+        {
+          id: "existing-equal-id",
+          description:
+            "Existing comprehensive Data Engineer description in Hyderabad covering Python, Airflow, Snowflake, and streaming ingestion pipelines.",
+        },
+      ]);
 
     prismaMock.job.update.mockResolvedValue({});
     prismaMock.job.updateMany.mockResolvedValue({ count: 0 });
@@ -453,11 +469,17 @@ describe("Stage 7D-E Part 2 — Improvement D: Cross-Source Description Enrichme
     // Title-only description upgraded
     expect(byId.get("existing-title-only-id")?.description).toBe(titleOnlyJob.description);
 
-    // Rich description NOT overwritten by shorter incoming description
-    expect(byId.get("existing-rich-id")).not.toHaveProperty("description");
-
-    // Equal-quality description NOT needlessly overwritten
-    expect(byId.get("existing-equal-id")).not.toHaveProperty("description");
+    // Rich & equal-quality descriptions NOT overwritten (batched via single refresh updateMany instead of per-job update)
+    expect(byId.has("existing-rich-id")).toBe(false);
+    expect(byId.has("existing-equal-id")).toBe(false);
+    const refreshBatchCall = prismaMock.job.updateMany.mock.calls.find(
+      (c) => Array.isArray(c[0]?.where?.id?.in)
+    );
+    expect(refreshBatchCall?.[0]?.where?.id?.in).toEqual([
+      "existing-rich-id",
+      "existing-equal-id",
+    ]);
+    expect(refreshBatchCall?.[0]?.data).not.toHaveProperty("description");
   });
 
   it("preserves existing description on same-source upsert when incoming is empty/whitespace and updates when incoming is valid", async () => {

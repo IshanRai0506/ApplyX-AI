@@ -26,6 +26,43 @@ import {
   type NormalizedJob,
 } from "./types";
 
+const PERSIST_CONCURRENCY = 4;
+
+const ALLOWED_REFRESH_ERROR_TYPES = new Set<string>([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "URIError",
+  "EvalError",
+  "AggregateError",
+  "AbortError",
+  "TimeoutError",
+  "PrismaClientKnownRequestError",
+  "PrismaClientUnknownRequestError",
+  "PrismaClientRustPanicError",
+  "PrismaClientInitializationError",
+  "PrismaClientValidationError",
+]);
+
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const poolSize = Math.max(1, Math.min(concurrency, items.length));
+  const runWorker = async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex++;
+      await worker(items[current]!);
+    }
+  };
+  await Promise.all(Array.from({ length: poolSize }, () => runWorker()));
+}
+
 const DEFAULT_ADAPTERS: JobSourceAdapter[] = [
   remotiveAdapter,
   arbeitnowAdapter,
@@ -149,9 +186,11 @@ export async function runWorldwideDiscovery(options: {
   });
 
   const deduped = deduplicateJobs(collected);
+  const runNow = new Date();
   let newJobs = 0;
 
   // Batch-fetch recent active public jobs (bounded to protect serverless memory) for source-specific and canonical deduplication
+  // Descriptions are intentionally omitted here and loaded selectively only for qualifying cross-source candidates
   const existingPublicJobs = await prisma.job.findMany({
     where: {
       isPublic: true,
@@ -170,14 +209,12 @@ export async function runWorldwideDiscovery(options: {
       location: true,
       workMode: true,
       applicationUrl: true,
-      description: true,
     },
   });
 
   const bySourceKey = new Map<string, string>();
   const byCanonicalKey = new Map<string, string>();
   const byUrlTitleKey = new Map<string, string>();
-  const existingDescById = new Map<string, string>();
   const existingTitleById = new Map<string, string>();
 
   for (const existing of existingPublicJobs) {
@@ -189,70 +226,275 @@ export async function runWorldwideDiscovery(options: {
     if (normUrl) {
       byUrlTitleKey.set(`${normUrl}::${normalizeJobTitle(existing.title)}`, existing.id);
     }
-    existingDescById.set(existing.id, existing.description ?? "");
     existingTitleById.set(existing.id, existing.title ?? "");
   }
 
-  // Upsert or refresh normalized public jobs
+  // Pre-classify deduped jobs into cross-source matches vs same-source/new upserts
+  type CrossSourcePlan = {
+    kind: "cross_source";
+    job: NormalizedJob;
+    crossSourceId: string;
+    cleanIncoming: string;
+    currentTitle: string;
+  };
+  type UpsertPlan = {
+    kind: "upsert";
+    job: NormalizedJob;
+    sourceKey: string;
+    canonicalKey: string;
+    urlTitleKey: string | null;
+    sameSourceId: string | undefined;
+  };
+
+  const crossSourcePlans: CrossSourcePlan[] = [];
+  const upsertPlans: UpsertPlan[] = [];
+  const crossSourceIdsNeedingDesc = new Set<string>();
+
   for (const job of deduped) {
+    const sourceKey = `${job.source}:${job.sourceId}`;
+    const canonicalKey = computeCanonicalJobKey(job);
+    const normUrl = normalizeApplicationUrl(job.applicationUrl);
+    const urlTitleKey = normUrl ? `${normUrl}::${normalizeJobTitle(job.title)}` : null;
+
+    const sameSourceId = bySourceKey.get(sourceKey);
+    const crossSourceId = !sameSourceId
+      ? byCanonicalKey.get(canonicalKey) ?? (urlTitleKey ? byUrlTitleKey.get(urlTitleKey) : undefined)
+      : undefined;
+
+    if (crossSourceId) {
+      const cleanIncoming = stripHtml(job.description ?? "").slice(0, 15000);
+      const currentTitle = (existingTitleById.get(crossSourceId) ?? job.title).trim();
+      crossSourcePlans.push({
+        kind: "cross_source",
+        job,
+        crossSourceId,
+        cleanIncoming,
+        currentTitle,
+      });
+      if (cleanIncoming.length >= 40) {
+        crossSourceIdsNeedingDesc.add(crossSourceId);
+      }
+    } else {
+      upsertPlans.push({
+        kind: "upsert",
+        job,
+        sourceKey,
+        canonicalKey,
+        urlTitleKey,
+        sameSourceId,
+      });
+    }
+  }
+
+  // Selective description fetch ONLY for qualifying cross-source candidates
+  const existingDescById = new Map<string, string>();
+  let selectiveDescFetchFailed = false;
+  if (crossSourceIdsNeedingDesc.size > 0) {
     try {
-      const sourceKey = `${job.source}:${job.sourceId}`;
-      const canonicalKey = computeCanonicalJobKey(job);
-      const normUrl = normalizeApplicationUrl(job.applicationUrl);
-      const urlTitleKey = normUrl ? `${normUrl}::${normalizeJobTitle(job.title)}` : null;
+      const descRows = await prisma.job.findMany({
+        where: { id: { in: Array.from(crossSourceIdsNeedingDesc) } },
+        select: { id: true, description: true },
+      });
+      for (const row of descRows) {
+        existingDescById.set(row.id, row.description ?? "");
+      }
+    } catch (err) {
+      selectiveDescFetchFailed = true;
+      const message =
+        err instanceof Error ? err.message : "Selective description fetch failed";
+      errors.push({ source: "DESCRIPTION_LOOKUP", message });
+      logger.warn(
+        "Selective description lookup failed; disabling description enrichment for this run",
+        { error: message, candidateCount: crossSourceIdsNeedingDesc.size }
+      );
+    }
+  }
 
-      const sameSourceId = bySourceKey.get(sourceKey);
-      const crossSourceId =
-        !sameSourceId
-          ? byCanonicalKey.get(canonicalKey) ?? (urlTitleKey ? byUrlTitleKey.get(urlTitleKey) : undefined)
-          : undefined;
+  // Partition cross-source plans into refresh-only IDs (one updateMany) vs merged enriching updates (at most one per crossSourceId)
+  const refreshOnlyIds = new Set<string>();
+  const enrichmentIds = new Set<string>();
+  type EnrichUpdateOp = {
+    kind: "enrich_update";
+    crossSourceId: string;
+    data: {
+      lastVerifiedAt: Date;
+      isExpired: boolean;
+      description?: string;
+      experienceLevel?: string;
+      salaryRange?: string;
+      salaryMin?: number | null;
+      salaryMax?: number | null;
+      currency?: string | null;
+    };
+  };
+  type PersistOp = EnrichUpdateOp | UpsertPlan;
 
-      if (crossSourceId) {
-        const currentDesc = (existingDescById.get(crossSourceId) ?? "").trim();
-        const currentTitle = (existingTitleById.get(crossSourceId) ?? job.title).trim();
-        const cleanIncoming = stripHtml(job.description ?? "").slice(0, 15000);
-        const isCurrentEmptyOrTitleOnly =
-          currentDesc.length === 0 ||
-          currentDesc.toLowerCase() === currentTitle.toLowerCase();
-        const isCurrentIncomplete =
-          currentDesc.length < 80 &&
-          cleanIncoming.length >= Math.max(120, currentDesc.length * 2);
-        const shouldUpgradeDesc =
-          cleanIncoming.length >= 40 &&
-          (isCurrentEmptyOrTitleOnly || isCurrentIncomplete);
+  const isBetterDescription = (candidate: string, current: string): boolean => {
+    if (candidate.length !== current.length) {
+      return candidate.length > current.length;
+    }
+    return candidate < current;
+  };
 
-        const upgradedExperience = shouldUpgradeDesc
-          ? inferExperienceLevel(currentTitle, cleanIncoming)
-          : undefined;
+  const isBetterSalary = (
+    candidate: { salaryRange: string; salaryMin: number | null; salaryMax: number | null },
+    current: { salaryRange: string; salaryMin: number | null; salaryMax: number | null }
+  ): boolean => {
+    const candStructured = candidate.salaryMin !== null || candidate.salaryMax !== null;
+    const currStructured = current.salaryMin !== null || current.salaryMax !== null;
+    if (candStructured !== currStructured) return candStructured;
+    const candValue = candidate.salaryMax ?? candidate.salaryMin ?? 0;
+    const currValue = current.salaryMax ?? current.salaryMin ?? 0;
+    if (candValue !== currValue) return candValue > currValue;
+    return candidate.salaryRange < current.salaryRange;
+  };
 
-        // Cross-source duplicate of an active public job: refresh without creating a duplicate row or overwriting source provenance
-        await prisma.job.update({
-          where: { id: crossSourceId },
-          data: {
-            lastVerifiedAt: new Date(),
-            isExpired: false,
-            ...(shouldUpgradeDesc
-              ? {
-                  description: cleanIncoming,
-                  ...(upgradedExperience ? { experienceLevel: upgradedExperience } : {}),
-                }
-              : {}),
-            ...(job.salaryRange
-              ? {
-                  salaryRange: job.salaryRange,
-                  salaryMin: job.salaryMin,
-                  salaryMax: job.salaryMax,
-                  currency: job.currency,
-                }
-              : {}),
-          },
-        });
-        if (shouldUpgradeDesc) {
-          existingDescById.set(crossSourceId, cleanIncoming);
+  const enrichOpsById = new Map<string, EnrichUpdateOp>();
+
+  for (const plan of crossSourcePlans) {
+    const canEvaluateDescription =
+      !selectiveDescFetchFailed &&
+      plan.cleanIncoming.length >= 40 &&
+      existingDescById.has(plan.crossSourceId);
+
+    let shouldUpgradeDesc = false;
+    if (canEvaluateDescription) {
+      const currentDesc = (existingDescById.get(plan.crossSourceId) ?? "").trim();
+      const isCurrentEmptyOrTitleOnly =
+        currentDesc.length === 0 ||
+        currentDesc.toLowerCase() === plan.currentTitle.toLowerCase();
+      const isCurrentIncomplete =
+        currentDesc.length < 80 &&
+        plan.cleanIncoming.length >= Math.max(120, currentDesc.length * 2);
+      shouldUpgradeDesc = isCurrentEmptyOrTitleOnly || isCurrentIncomplete;
+    }
+
+    const hasSalary = Boolean(plan.job.salaryRange);
+    if (!shouldUpgradeDesc && !hasSalary) {
+      if (!enrichmentIds.has(plan.crossSourceId)) {
+        refreshOnlyIds.add(plan.crossSourceId);
+      }
+      continue;
+    }
+
+    // Ensure no ID is processed in both bulk refresh and individual enrichment update
+    refreshOnlyIds.delete(plan.crossSourceId);
+    enrichmentIds.add(plan.crossSourceId);
+
+    const existingOp = enrichOpsById.get(plan.crossSourceId);
+    const mergedData: EnrichUpdateOp["data"] = existingOp
+      ? { ...existingOp.data }
+      : { lastVerifiedAt: runNow, isExpired: false };
+
+    if (shouldUpgradeDesc) {
+      if (
+        mergedData.description === undefined ||
+        isBetterDescription(plan.cleanIncoming, mergedData.description)
+      ) {
+        mergedData.description = plan.cleanIncoming;
+        const upgradedExperience = inferExperienceLevel(plan.currentTitle, plan.cleanIncoming);
+        if (upgradedExperience) {
+          mergedData.experienceLevel = upgradedExperience;
+        } else {
+          delete mergedData.experienceLevel;
         }
-        continue;
+      }
+    }
+
+    if (hasSalary && plan.job.salaryRange) {
+      const candidateSalary = {
+        salaryRange: plan.job.salaryRange,
+        salaryMin: plan.job.salaryMin,
+        salaryMax: plan.job.salaryMax,
+      };
+      const currentSalary = mergedData.salaryRange
+        ? {
+            salaryRange: mergedData.salaryRange,
+            salaryMin: mergedData.salaryMin ?? null,
+            salaryMax: mergedData.salaryMax ?? null,
+          }
+        : null;
+      if (!currentSalary || isBetterSalary(candidateSalary, currentSalary)) {
+        mergedData.salaryRange = plan.job.salaryRange;
+        mergedData.salaryMin = plan.job.salaryMin;
+        mergedData.salaryMax = plan.job.salaryMax;
+        mergedData.currency = plan.job.currency;
+      }
+    }
+
+    enrichOpsById.set(plan.crossSourceId, {
+      kind: "enrich_update",
+      crossSourceId: plan.crossSourceId,
+      data: mergedData,
+    });
+  }
+
+  const persistOps: PersistOp[] = [...enrichOpsById.values(), ...upsertPlans];
+
+  // Execute single bulk updateMany for refresh-only cross-source matches (with bounded fallback)
+  if (refreshOnlyIds.size > 0) {
+    const ids = Array.from(refreshOnlyIds);
+    try {
+      await prisma.job.updateMany({
+        where: { id: { in: ids } },
+        data: {
+          lastVerifiedAt: runNow,
+          isExpired: false,
+        },
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Bulk refresh updateMany failed";
+      errors.push({ source: "REFRESH_BATCH", message });
+      logger.warn(
+        "Bulk refresh updateMany failed; falling back to bounded individual updates",
+        { error: message, count: ids.length }
+      );
+      await runWithConcurrency(ids, PERSIST_CONCURRENCY, async (id) => {
+        try {
+          await prisma.job.update({
+            where: { id },
+            data: {
+              lastVerifiedAt: runNow,
+              isExpired: false,
+            },
+          });
+        } catch (itemErr) {
+          const itemMessage =
+            itemErr instanceof Error ? itemErr.message : `Failed to refresh job ${id}`;
+          errors.push({
+            source: "REFRESH_ITEM",
+            message: itemMessage,
+          });
+          const errorType =
+            itemErr instanceof Error
+              ? ALLOWED_REFRESH_ERROR_TYPES.has(itemErr.name)
+                ? itemErr.name
+                : "Error"
+              : typeof itemErr;
+          logger.warn("Individual refresh fallback update failed", {
+            source: "REFRESH_ITEM",
+            jobId: id,
+            errorType,
+            reason: "Database refresh update failed",
+          });
+        }
+      });
+    }
+  }
+
+  // Execute remaining independent enrichment updates and same-source/new upserts with bounded concurrency
+  await runWithConcurrency(persistOps, PERSIST_CONCURRENCY, async (op) => {
+    try {
+      if (op.kind === "enrich_update") {
+        await prisma.job.update({
+          where: { id: op.crossSourceId },
+          data: op.data,
+        });
+        return;
       }
 
+      const { job, sourceKey, canonicalKey, urlTitleKey, sameSourceId } = op;
       const hasIncomingDescription = (job.description ?? "").trim().length > 0;
 
       const persisted = await prisma.job.upsert({
@@ -278,7 +520,7 @@ export async function runWorldwideDiscovery(options: {
           preferredSkills: job.preferredSkills,
           postedAt: job.postedAt,
           expiresAt: job.expiresAt,
-          lastVerifiedAt: new Date(),
+          lastVerifiedAt: runNow,
           isExpired: false,
         },
         create: {
@@ -306,7 +548,7 @@ export async function runWorldwideDiscovery(options: {
           preferredSkills: job.preferredSkills,
           postedAt: job.postedAt,
           expiresAt: job.expiresAt,
-          lastVerifiedAt: new Date(),
+          lastVerifiedAt: runNow,
         },
       });
 
@@ -318,10 +560,25 @@ export async function runWorldwideDiscovery(options: {
           if (urlTitleKey) byUrlTitleKey.set(urlTitleKey, persisted.id);
         }
       }
-    } catch {
-      // Skip malformed individual job without aborting batch
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Database persistence failed";
+      const source = op.kind === "enrich_update" ? "ENRICH_UPDATE" : "JOB_UPSERT";
+      const ref =
+        op.kind === "enrich_update"
+          ? op.crossSourceId
+          : `${op.job.source}:${op.job.sourceId}`;
+      errors.push({
+        source,
+        message: `${ref}: ${message}`,
+      });
+      logger.warn("Discovery job persistence failed", {
+        source,
+        ref,
+        error: message,
+      });
     }
-  }
+  });
 
   // Mark expired or stale (>30 days unverified) public jobs; never expire jobs from failed, partial, or unconfigured sources
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
