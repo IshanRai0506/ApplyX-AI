@@ -1,5 +1,19 @@
-import { prisma, withUserDb } from "@/lib/prisma";
+import { prisma, withUserDbFenced } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
+import {
+  acquireDiscoveryLock,
+  assertLockOwnership,
+  DiscoveryAlreadyRunningError,
+  DiscoveryLeaseLostError,
+  FENCED_USER_TX_OPTIONS,
+  finalizeAndReleaseDiscoveryLock,
+  renewDiscoveryLock,
+  resolveDiscoveryLockConfig,
+  runFencedDbWrite,
+  type DiscoveryLockConfigInput,
+} from "./lock";
+
+export { DiscoveryAlreadyRunningError, DiscoveryLeaseLostError };
 import {
   computeCanonicalJobKey,
   normalizeApplicationUrl,
@@ -105,6 +119,7 @@ const ALLOWED_REFRESH_ERROR_TYPES = new Set<string>([
   "AggregateError",
   "AbortError",
   "TimeoutError",
+  "DiscoveryLeaseLostError",
   "PrismaClientKnownRequestError",
   "PrismaClientUnknownRequestError",
   "PrismaClientRustPanicError",
@@ -262,16 +277,6 @@ export function deduplicateJobs(jobs: NormalizedJob[]): NormalizedJob[] {
   return result;
 }
 
-export class DiscoveryAlreadyRunningError extends Error {
-  constructor(
-    message = "A discovery run is already in progress. Please wait a few minutes."
-  ) {
-    super(message);
-    this.name = "DiscoveryAlreadyRunningError";
-    Object.setPrototypeOf(this, new.target.prototype);
-  }
-}
-
 export interface DiscoveryRunOptions {
   triggeredBy: "CRON" | "MANUAL";
   targetUserId?: string;
@@ -295,13 +300,21 @@ export interface DiscoveryRunOptions {
    * Injectable clock (epoch ms) for deterministic deadline evaluation in tests.
    */
   now?: () => number;
+  /**
+   * Optional atomic lock configuration (defaults: 180s lease, 60s heartbeat, 10s safety margin).
+   */
+  lock?: DiscoveryLockConfigInput;
+  /**
+   * Injectable monotonic clock (ms) for deterministic lease-deadline testing.
+   */
+  monotonicNow?: () => number;
 }
 
 export async function runWorldwideDiscovery(
   options: DiscoveryRunOptions
 ): Promise<DiscoveryRunSummary> {
-  // Explicit deadline validation policy: reject non-finite timestamps/durations
-  // and negative maxDurationMs before touching the database or scheduling timers.
+  // Explicit deadline and lock validation policy: reject invalid configuration
+  // before touching the database or scheduling timers.
   if (options.deadlineAt !== undefined && !Number.isFinite(options.deadlineAt)) {
     throw new RangeError("deadlineAt must be a finite epoch timestamp in milliseconds");
   }
@@ -313,8 +326,10 @@ export async function runWorldwideDiscovery(
       "maxDurationMs must be a finite non-negative duration in milliseconds"
     );
   }
+  const lockConfig = resolveDiscoveryLockConfig(options.lock);
 
   const now = options.now ?? Date.now;
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
   let deadlineAt: number | undefined;
   if (options.deadlineAt !== undefined && options.maxDurationMs !== undefined) {
     const relativeDeadline = now() + options.maxDurationMs;
@@ -332,32 +347,23 @@ export async function runWorldwideDiscovery(
     deadlineAt = relativeDeadline;
   }
 
-  const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
-  const activeRun = await prisma.discoveryRun.findFirst({
-    where: {
-      status: "RUNNING",
-      startedAt: { gte: tenMinutesAgo },
-    },
-    orderBy: { startedAt: "desc" },
-  });
-
-  if (activeRun) {
-    throw new DiscoveryAlreadyRunningError();
-  }
-
   const adapters = options.adapters ?? DEFAULT_ADAPTERS;
-  const run = await prisma.discoveryRun.create({
-    data: {
-      triggeredBy: options.triggeredBy,
-      status: "RUNNING",
-      sourcesQueried: adapters.length,
-    },
+  const lease = await acquireDiscoveryLock({
+    triggeredBy: options.triggeredBy,
+    sourcesQueried: adapters.length,
+    config: lockConfig,
+    monotonicNow,
   });
+  const run = { id: lease.runId };
 
   const runController = new AbortController();
   let deadlineTriggered = false;
+  let leaseLost = false;
   let deadlineStopped = false;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let heartbeatInFlight = false;
+  let runFinished = false;
   let externalAbortHandler: (() => void) | undefined;
 
   const clearDeadlineTimer = () => {
@@ -366,6 +372,21 @@ export async function runWorldwideDiscovery(
       clearTimeout(deadlineTimer);
       deadlineTimer = undefined;
     }
+  };
+
+  const stopHeartbeat = () => {
+    if (heartbeatTimer !== undefined) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+  };
+
+  const triggerLeaseLost = () => {
+    if (leaseLost) return;
+    leaseLost = true;
+    stopHeartbeat();
+    clearDeadlineTimer();
+    runController.abort();
   };
 
   const scheduleDeadlineTimer = () => {
@@ -401,14 +422,17 @@ export async function runWorldwideDiscovery(
 
   const isDeadlineExceeded = () =>
     deadlineTriggered || (deadlineAt !== undefined && now() >= deadlineAt);
-  const isCancelled = () => runController.signal.aborted || isDeadlineExceeded();
+  const isCancelled = () =>
+    leaseLost || runController.signal.aborted || isDeadlineExceeded();
 
   const recordCancellation = (phase: string) => {
     if (cancellationRecorded) return;
     cancellationRecorded = true;
     const deadlineHit = isDeadlineExceeded();
-    const source = deadlineHit ? "DEADLINE" : "CANCELLED";
-    const message = deadlineHit
+    const source = leaseLost ? "LEASE_LOST" : deadlineHit ? "DEADLINE" : "CANCELLED";
+    const message = leaseLost
+      ? `Discovery lock lease lost during ${phase}`
+      : deadlineHit
       ? `Discovery deadline exceeded during ${phase}`
       : `Discovery cancelled during ${phase}`;
     errors.push({ source, message });
@@ -416,8 +440,47 @@ export async function runWorldwideDiscovery(
       source,
       runId: run.id,
       phase,
-      reason: deadlineHit ? "deadline_exceeded" : "external_abort",
+      reason: leaseLost
+        ? "lease_lost"
+        : deadlineHit
+        ? "deadline_exceeded"
+        : "external_abort",
     });
+  };
+
+  const renewBeforePhase = async (phase: string): Promise<boolean> => {
+    if (isCancelled()) {
+      recordCancellation(phase);
+      return false;
+    }
+    try {
+      await renewDiscoveryLock(lease, monotonicNow);
+      if (monotonicNow() >= lease.safeLocalDeadlineMono) {
+        triggerLeaseLost();
+        recordCancellation(phase);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof DiscoveryLeaseLostError) {
+        triggerLeaseLost();
+        recordCancellation(phase);
+        return false;
+      }
+      logger.warn("Discovery lease phase renewal failed transiently", {
+        source: "LEASE_HEARTBEAT",
+        runId: run.id,
+        phase,
+        errorType: getSafeErrorType(err),
+        reason: "Transient database error during lease renewal",
+      });
+      if (monotonicNow() >= lease.safeLocalDeadlineMono) {
+        triggerLeaseLost();
+        recordCancellation(phase);
+        return false;
+      }
+      return true;
+    }
   };
 
   try {
@@ -435,6 +498,46 @@ export async function runWorldwideDiscovery(
     }
 
     scheduleDeadlineTimer();
+
+    // Periodic background lease renewal; fails closed on explicit ownership loss
+    // or if transient failures exceed the conservative local monotonic deadline.
+    // Note: runFinished only suppresses post-exit callbacks/warnings; it does not
+    // cancel an already-running heartbeat promise.
+    heartbeatTimer = setInterval(() => {
+      if (runFinished || heartbeatInFlight || isCancelled()) {
+        return;
+      }
+      heartbeatInFlight = true;
+      void renewDiscoveryLock(lease, monotonicNow)
+        .then(() => {
+          if (runFinished) return;
+          if (monotonicNow() >= lease.safeLocalDeadlineMono) {
+            triggerLeaseLost();
+          }
+        })
+        .catch((err) => {
+          if (runFinished) return;
+          if (err instanceof DiscoveryLeaseLostError) {
+            triggerLeaseLost();
+            return;
+          }
+          logger.warn("Discovery heartbeat renewal failed transiently", {
+            source: "LEASE_HEARTBEAT",
+            runId: run.id,
+            errorType: getSafeErrorType(err),
+            reason: "Transient database error during heartbeat renewal",
+          });
+          if (monotonicNow() >= lease.safeLocalDeadlineMono) {
+            triggerLeaseLost();
+          }
+        })
+        .finally(() => {
+          heartbeatInFlight = false;
+        });
+    }, lockConfig.heartbeatIntervalMs);
+    if (typeof heartbeatTimer.unref === "function") {
+      heartbeatTimer.unref();
+    }
 
     const sourceStatuses: Record<string, SourceStatusEntry> = {};
     const collected: NormalizedJob[] = [];
@@ -510,8 +613,8 @@ export async function runWorldwideDiscovery(
   let expiredRemoved = 0;
   let matchesCreated = 0;
 
-  if (isCancelled()) {
-    recordCancellation("persistence");
+  if (!(await renewBeforePhase("persistence"))) {
+    // Cooperative cancellation or lease loss already recorded
   } else {
   // Batch-fetch recent active public jobs (bounded to protect serverless memory) for source-specific and canonical deduplication
   // Descriptions are intentionally omitted here and loaded selectively only for qualifying cross-source candidates
@@ -765,58 +868,72 @@ export async function runWorldwideDiscovery(
     } else {
       const ids = Array.from(refreshOnlyIds);
       try {
-        await prisma.job.updateMany({
-          where: { id: { in: ids } },
-          data: {
-            lastVerifiedAt: runNow,
-            isExpired: false,
-          },
-        });
+        await runFencedDbWrite(lease, (tx) =>
+          tx.job.updateMany({
+            where: { id: { in: ids } },
+            data: {
+              lastVerifiedAt: runNow,
+              isExpired: false,
+            },
+          })
+        );
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : "Bulk refresh updateMany failed";
-        errors.push({ source: "REFRESH_BATCH", message });
-        logger.warn(
-          "Bulk refresh updateMany failed; falling back to bounded individual updates",
-          { error: message, count: ids.length }
-        );
-        const fallbackStopped = await runWithConcurrency(
-          ids,
-          PERSIST_CONCURRENCY,
-          async (id) => {
-            try {
-              await prisma.job.update({
-                where: { id },
-                data: {
-                  lastVerifiedAt: runNow,
-                  isExpired: false,
-                },
-              });
-            } catch (itemErr) {
-              const itemMessage =
-                itemErr instanceof Error ? itemErr.message : `Failed to refresh job ${id}`;
-              errors.push({
-                source: "REFRESH_ITEM",
-                message: itemMessage,
-              });
-              const errorType =
-                itemErr instanceof Error
-                  ? ALLOWED_REFRESH_ERROR_TYPES.has(itemErr.name)
-                    ? itemErr.name
-                    : "Error"
-                  : typeof itemErr;
-              logger.warn("Individual refresh fallback update failed", {
-                source: "REFRESH_ITEM",
-                jobId: id,
-                errorType,
-                reason: "Database refresh update failed",
-              });
-            }
-          },
-          isCancelled
-        );
-        if (fallbackStopped || isCancelled()) {
+        if (err instanceof DiscoveryLeaseLostError) {
+          triggerLeaseLost();
           recordCancellation("persistence");
+        } else {
+          const message =
+            err instanceof Error ? err.message : "Bulk refresh updateMany failed";
+          errors.push({ source: "REFRESH_BATCH", message });
+          logger.warn(
+            "Bulk refresh updateMany failed; falling back to bounded individual updates",
+            { error: message, count: ids.length }
+          );
+          const fallbackStopped = await runWithConcurrency(
+            ids,
+            PERSIST_CONCURRENCY,
+            async (id) => {
+              try {
+                await runFencedDbWrite(lease, (tx) =>
+                  tx.job.update({
+                    where: { id },
+                    data: {
+                      lastVerifiedAt: runNow,
+                      isExpired: false,
+                    },
+                  })
+                );
+              } catch (itemErr) {
+                if (itemErr instanceof DiscoveryLeaseLostError) {
+                  triggerLeaseLost();
+                  recordCancellation("persistence");
+                  return;
+                }
+                const itemMessage =
+                  itemErr instanceof Error ? itemErr.message : `Failed to refresh job ${id}`;
+                errors.push({
+                  source: "REFRESH_ITEM",
+                  message: itemMessage,
+                });
+                const errorType =
+                  itemErr instanceof Error
+                    ? ALLOWED_REFRESH_ERROR_TYPES.has(itemErr.name)
+                      ? itemErr.name
+                      : "Error"
+                    : typeof itemErr;
+                logger.warn("Individual refresh fallback update failed", {
+                  source: "REFRESH_ITEM",
+                  jobId: id,
+                  errorType,
+                  reason: "Database refresh update failed",
+                });
+              }
+            },
+            isCancelled
+          );
+          if (fallbackStopped || isCancelled()) {
+            recordCancellation("persistence");
+          }
         }
       }
     }
@@ -831,70 +948,74 @@ export async function runWorldwideDiscovery(
   const persistStopped = await runWithConcurrency(persistOps, PERSIST_CONCURRENCY, async (op) => {
     try {
       if (op.kind === "enrich_update") {
-        await prisma.job.update({
-          where: { id: op.crossSourceId },
-          data: op.data,
-        });
+        await runFencedDbWrite(lease, (tx) =>
+          tx.job.update({
+            where: { id: op.crossSourceId },
+            data: op.data,
+          })
+        );
         return;
       }
 
       const { job, sourceKey, canonicalKey, urlTitleKey, sameSourceId } = op;
       const hasIncomingDescription = (job.description ?? "").trim().length > 0;
 
-      const persisted = await prisma.job.upsert({
-        where: { source_sourceId: { source: job.source, sourceId: job.sourceId } },
-        update: {
-          title: job.title,
-          company: job.company,
-          country: job.country,
-          city: job.city,
-          location: job.location,
-          workMode: job.workMode,
-          employmentType: job.employmentType,
-          experienceLevel: job.experienceLevel,
-          salaryRange: job.salaryRange,
-          salaryMin: job.salaryMin,
-          salaryMax: job.salaryMax,
-          currency: job.currency,
-          ...(hasIncomingDescription ? { description: job.description } : {}),
-          applicationUrl: job.applicationUrl,
-          atsPlatform: job.atsPlatform,
-          skills: job.skills,
-          requiredSkills: job.requiredSkills,
-          preferredSkills: job.preferredSkills,
-          postedAt: job.postedAt,
-          expiresAt: job.expiresAt,
-          lastVerifiedAt: runNow,
-          isExpired: false,
-        },
-        create: {
-          userId: null,
-          isPublic: true,
-          title: job.title,
-          company: job.company,
-          country: job.country,
-          city: job.city,
-          location: job.location,
-          workMode: job.workMode,
-          employmentType: job.employmentType,
-          experienceLevel: job.experienceLevel,
-          salaryRange: job.salaryRange,
-          salaryMin: job.salaryMin,
-          salaryMax: job.salaryMax,
-          currency: job.currency,
-          description: job.description,
-          applicationUrl: job.applicationUrl,
-          atsPlatform: job.atsPlatform,
-          source: job.source,
-          sourceId: job.sourceId,
-          skills: job.skills,
-          requiredSkills: job.requiredSkills,
-          preferredSkills: job.preferredSkills,
-          postedAt: job.postedAt,
-          expiresAt: job.expiresAt,
-          lastVerifiedAt: runNow,
-        },
-      });
+      const persisted = await runFencedDbWrite(lease, (tx) =>
+        tx.job.upsert({
+          where: { source_sourceId: { source: job.source, sourceId: job.sourceId } },
+          update: {
+            title: job.title,
+            company: job.company,
+            country: job.country,
+            city: job.city,
+            location: job.location,
+            workMode: job.workMode,
+            employmentType: job.employmentType,
+            experienceLevel: job.experienceLevel,
+            salaryRange: job.salaryRange,
+            salaryMin: job.salaryMin,
+            salaryMax: job.salaryMax,
+            currency: job.currency,
+            ...(hasIncomingDescription ? { description: job.description } : {}),
+            applicationUrl: job.applicationUrl,
+            atsPlatform: job.atsPlatform,
+            skills: job.skills,
+            requiredSkills: job.requiredSkills,
+            preferredSkills: job.preferredSkills,
+            postedAt: job.postedAt,
+            expiresAt: job.expiresAt,
+            lastVerifiedAt: runNow,
+            isExpired: false,
+          },
+          create: {
+            userId: null,
+            isPublic: true,
+            title: job.title,
+            company: job.company,
+            country: job.country,
+            city: job.city,
+            location: job.location,
+            workMode: job.workMode,
+            employmentType: job.employmentType,
+            experienceLevel: job.experienceLevel,
+            salaryRange: job.salaryRange,
+            salaryMin: job.salaryMin,
+            salaryMax: job.salaryMax,
+            currency: job.currency,
+            description: job.description,
+            applicationUrl: job.applicationUrl,
+            atsPlatform: job.atsPlatform,
+            source: job.source,
+            sourceId: job.sourceId,
+            skills: job.skills,
+            requiredSkills: job.requiredSkills,
+            preferredSkills: job.preferredSkills,
+            postedAt: job.postedAt,
+            expiresAt: job.expiresAt,
+            lastVerifiedAt: runNow,
+          },
+        })
+      );
 
       if (!sameSourceId) {
         newJobs++;
@@ -905,6 +1026,11 @@ export async function runWorldwideDiscovery(
         }
       }
     } catch (err) {
+      if (err instanceof DiscoveryLeaseLostError) {
+        triggerLeaseLost();
+        recordCancellation("persistence");
+        return;
+      }
       const message =
         err instanceof Error ? err.message : "Database persistence failed";
       const source = op.kind === "enrich_update" ? "ENRICH_UPDATE" : "JOB_UPSERT";
@@ -929,9 +1055,7 @@ export async function runWorldwideDiscovery(
   }
 
   // Mark expired or stale (>30 days unverified) public jobs; never expire jobs from failed, partial, or unconfigured sources
-  if (isCancelled()) {
-    recordCancellation("expiry");
-  } else {
+  if (await renewBeforePhase("expiry")) {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const protectedSources = Object.entries(sourceStatuses)
       .filter(
@@ -939,27 +1063,36 @@ export async function runWorldwideDiscovery(
           st.status === "ERROR" || st.status === "PARTIAL" || st.status === "UNCONFIGURED"
       )
       .map(([name]) => name);
-    const expiredRes = await prisma.job.updateMany({
-      where: {
-        isPublic: true,
-        isExpired: false,
-        OR: [
-          { expiresAt: { lt: new Date() } },
-          {
-            lastVerifiedAt: { lt: thirtyDaysAgo },
-            ...(protectedSources.length > 0 ? { source: { notIn: protectedSources } } : {}),
+    try {
+      const expiredRes = await runFencedDbWrite(lease, (tx) =>
+        tx.job.updateMany({
+          where: {
+            isPublic: true,
+            isExpired: false,
+            OR: [
+              { expiresAt: { lt: new Date() } },
+              {
+                lastVerifiedAt: { lt: thirtyDaysAgo },
+                ...(protectedSources.length > 0 ? { source: { notIn: protectedSources } } : {}),
+              },
+            ],
           },
-        ],
-      },
-      data: { isExpired: true },
-    });
-    expiredRemoved = expiredRes.count;
+          data: { isExpired: true },
+        })
+      );
+      expiredRemoved = expiredRes.count;
+    } catch (err) {
+      if (err instanceof DiscoveryLeaseLostError) {
+        triggerLeaseLost();
+        recordCancellation("expiry");
+      } else {
+        throw err;
+      }
+    }
   }
 
   // Match recent active public jobs against enabled users using keyset-paginated minimal projections
-  if (isCancelled()) {
-    recordCancellation("matching");
-  } else {
+  if (await renewBeforePhase("matching")) {
   const baseProfileWhere = options.targetUserId
     ? { userId: options.targetUserId }
     : {
@@ -1077,71 +1210,89 @@ export async function runWorldwideDiscovery(
               };
             });
 
-          const userProcessedCount = await withUserDb(profile.userId, async (tx) => {
-            if (computedMatches.length > 0) {
-              const candidateJobIds = computedMatches.map((m) => m.jobId);
-              const existingMatches = await tx.jobMatch.findMany({
-                where: {
-                  userId: profile.userId,
-                  jobId: { in: candidateJobIds },
-                },
-                select: {
-                  jobId: true,
-                  overallScore: true,
-                  technicalSkillScore: true,
-                  educationScore: true,
-                  experienceScore: true,
-                  projectScore: true,
-                  keywordScore: true,
-                  matchedSkills: true,
-                  missingSkills: true,
-                  relevantProjects: true,
-                  relevantExperiences: true,
-                  weightsUsed: true,
-                },
+          const userProcessedCount = await withUserDbFenced(
+            profile.userId,
+            async (tx) => {
+              await assertLockOwnership(tx, {
+                lockKey: lease.lockKey,
+                ownerToken: lease.ownerToken,
+                runId: lease.runId,
+                mode: "FOR SHARE",
               });
+            },
+            async (tx) => {
+              if (computedMatches.length > 0) {
+                const candidateJobIds = computedMatches.map((m) => m.jobId);
+                const existingMatches = await tx.jobMatch.findMany({
+                  where: {
+                    userId: profile.userId,
+                    jobId: { in: candidateJobIds },
+                  },
+                  select: {
+                    jobId: true,
+                    overallScore: true,
+                    technicalSkillScore: true,
+                    educationScore: true,
+                    experienceScore: true,
+                    projectScore: true,
+                    keywordScore: true,
+                    matchedSkills: true,
+                    missingSkills: true,
+                    relevantProjects: true,
+                    relevantExperiences: true,
+                    weightsUsed: true,
+                  },
+                });
 
-              const existingByJobId = new Map<string, ExistingJobMatchSnapshot>(
-                existingMatches.map((m) => [m.jobId, m])
-              );
+                const existingByJobId = new Map<string, ExistingJobMatchSnapshot>(
+                  existingMatches.map((m) => [m.jobId, m])
+                );
 
-              const toCreate: Array<(typeof computedMatches)[number]["createData"]> = [];
-              const toUpdate: Array<{ jobId: string; updateData: DeterministicMatchUpdate }> = [];
+                const toCreate: Array<(typeof computedMatches)[number]["createData"]> = [];
+                const toUpdate: Array<{ jobId: string; updateData: DeterministicMatchUpdate }> = [];
 
-              for (const candidate of computedMatches) {
-                const existing = existingByJobId.get(candidate.jobId);
-                if (!existing) {
-                  toCreate.push(candidate.createData);
-                } else if (hasDeterministicMatchChanged(existing, candidate.updateData)) {
-                  // Preserve existing AI-enriched or prior explanation, gaps, and learningAreas on update
-                  toUpdate.push({
-                    jobId: candidate.jobId,
-                    updateData: candidate.updateData,
+                for (const candidate of computedMatches) {
+                  const existing = existingByJobId.get(candidate.jobId);
+                  if (!existing) {
+                    toCreate.push(candidate.createData);
+                  } else if (hasDeterministicMatchChanged(existing, candidate.updateData)) {
+                    // Preserve existing AI-enriched or prior explanation, gaps, and learningAreas on update
+                    toUpdate.push({
+                      jobId: candidate.jobId,
+                      updateData: candidate.updateData,
+                    });
+                  }
+                }
+
+                if (toCreate.length > 0) {
+                  await tx.jobMatch.createMany({
+                    data: toCreate,
+                    skipDuplicates: true,
+                  });
+                }
+
+                for (const item of toUpdate) {
+                  await tx.jobMatch.update({
+                    where: { userId_jobId: { userId: profile.userId, jobId: item.jobId } },
+                    data: item.updateData,
                   });
                 }
               }
 
-              if (toCreate.length > 0) {
-                await tx.jobMatch.createMany({
-                  data: toCreate,
-                  skipDuplicates: true,
-                });
-              }
-
-              for (const item of toUpdate) {
-                await tx.jobMatch.update({
-                  where: { userId_jobId: { userId: profile.userId, jobId: item.jobId } },
-                  data: item.updateData,
-                });
-              }
-            }
-
-            return computedMatches.length;
-          });
+              return computedMatches.length;
+            },
+            FENCED_USER_TX_OPTIONS
+          );
 
           matchesCreated += userProcessedCount;
           matchingSucceeded = true;
         } catch (matchErr) {
+          if (matchErr instanceof DiscoveryLeaseLostError) {
+            triggerLeaseLost();
+            recordCancellation("matching");
+            matchingCancelled = true;
+            break;
+          }
           // Isolate per-user matching errors and report sanitized context without leaking PII or raw exception text
           const errorType = getSafeErrorType(matchErr);
           errors.push({
@@ -1163,26 +1314,44 @@ export async function runWorldwideDiscovery(
             break;
           }
           try {
-            await withUserDb(profile.userId, async (tx) => {
-              const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000);
-              const recentNotif = await tx.notification.findFirst({
-                where: {
-                  userId: profile.userId,
-                  title: "Daily Job Discovery Complete",
-                  createdAt: { gte: twelveHoursAgo },
-                },
-              });
-              if (!recentNotif) {
-                await tx.notification.create({
-                  data: {
+            await withUserDbFenced(
+              profile.userId,
+              async (tx) => {
+                await assertLockOwnership(tx, {
+                  lockKey: lease.lockKey,
+                  ownerToken: lease.ownerToken,
+                  runId: lease.runId,
+                  mode: "FOR SHARE",
+                });
+              },
+              async (tx) => {
+                const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000);
+                const recentNotif = await tx.notification.findFirst({
+                  where: {
                     userId: profile.userId,
                     title: "Daily Job Discovery Complete",
-                    message: `Discovered ${newJobs} new worldwide opportunities and updated your personalized compatibility scores.`,
+                    createdAt: { gte: twelveHoursAgo },
                   },
                 });
-              }
-            });
+                if (!recentNotif) {
+                  await tx.notification.create({
+                    data: {
+                      userId: profile.userId,
+                      title: "Daily Job Discovery Complete",
+                      message: `Discovered ${newJobs} new worldwide opportunities and updated your personalized compatibility scores.`,
+                    },
+                  });
+                }
+              },
+              FENCED_USER_TX_OPTIONS
+            );
           } catch (notifErr) {
+            if (notifErr instanceof DiscoveryLeaseLostError) {
+              triggerLeaseLost();
+              recordCancellation("notification");
+              matchingCancelled = true;
+              break;
+            }
             const errorType = getSafeErrorType(notifErr);
             errors.push({
               source: "MATCH_NOTIFICATION",
@@ -1201,8 +1370,7 @@ export async function runWorldwideDiscovery(
         break;
       }
 
-      if (isCancelled()) {
-        recordCancellation("matching");
+      if (!(await renewBeforePhase("matching"))) {
         break;
       }
 
@@ -1226,19 +1394,19 @@ export async function runWorldwideDiscovery(
       ? "PARTIAL"
       : "FAILED";
 
+  if (leaseLost) {
+    throw new DiscoveryLeaseLostError();
+  }
+
   finalizationAttempted = true;
-  await prisma.discoveryRun.update({
-    where: { id: run.id },
-    data: {
-      status: finalStatus,
-      jobsFound: deduped.length,
-      newJobs,
-      expiredRemoved,
-      matchesCreated,
-      sourceStatuses: sourceStatuses as object,
-      errors: errors as object,
-      finishedAt: new Date(),
-    },
+  await finalizeAndReleaseDiscoveryLock(lease, {
+    status: finalStatus,
+    jobsFound: deduped.length,
+    newJobs,
+    expiredRemoved,
+    matchesCreated,
+    sourceStatuses: sourceStatuses as object,
+    errors: errors as object,
   });
   finalizationAttempted = false;
 
@@ -1255,45 +1423,55 @@ export async function runWorldwideDiscovery(
   } catch (err) {
     const errorType = getSafeErrorType(err);
     const engineError = {
-      source: "ENGINE",
+      source: err instanceof DiscoveryLeaseLostError ? "LEASE_LOST" : "ENGINE",
       message: finalizationAttempted
-        ? `Discovery finalization failed (${errorType})`
+        ? err instanceof DiscoveryLeaseLostError
+          ? "Discovery lease expired or lost before finalization"
+          : `Discovery finalization failed (${errorType})`
+        : err instanceof DiscoveryLeaseLostError
+        ? "Discovery lease expired or lost during execution"
         : `Discovery run failed unexpectedly (${errorType})`,
     };
     const combinedErrors = [...errors, engineError];
 
     logger.error("Discovery run failed", {
-      source: "ENGINE",
+      source: err instanceof DiscoveryLeaseLostError ? "LEASE_LOST" : "ENGINE",
       runId: run.id,
       errorType,
       phase: finalizationAttempted ? "FINALIZE" : "EXECUTE",
       reason: finalizationAttempted
-        ? "Failed to finalize discovery run record"
+        ? err instanceof DiscoveryLeaseLostError
+          ? "Lease expired or lost before finalizing discovery run"
+          : "Failed to finalize discovery run record"
         : "Unexpected discovery execution error",
     });
 
-    if (!finalizationAttempted) {
+    if (!finalizationAttempted && !leaseLost) {
       try {
-        await prisma.discoveryRun.update({
-          where: { id: run.id },
-          data: {
-            status: "FAILED",
-            finishedAt: new Date(),
-            errors: combinedErrors as object,
-          },
+        await finalizeAndReleaseDiscoveryLock(lease, {
+          status: "FAILED",
+          errors: combinedErrors as object,
         });
       } catch (finalizeErr) {
         logger.error("Failed to persist FAILED discovery run state", {
-          source: "ENGINE_FINALIZE",
+          source:
+            finalizeErr instanceof DiscoveryLeaseLostError
+              ? "LEASE_LOST"
+              : "ENGINE_FINALIZE",
           runId: run.id,
           errorType: getSafeErrorType(finalizeErr),
-          reason: "Could not update discovery run status after execution failure",
+          reason:
+            finalizeErr instanceof DiscoveryLeaseLostError
+              ? "Lease expired or lost before persisting FAILED state"
+              : "Could not update discovery run status after execution failure",
         });
       }
     }
 
     throw err;
   } finally {
+    runFinished = true;
+    stopHeartbeat();
     clearDeadlineTimer();
     if (options.signal && externalAbortHandler) {
       options.signal.removeEventListener("abort", externalAbortHandler);

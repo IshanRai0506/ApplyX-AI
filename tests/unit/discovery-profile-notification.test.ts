@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "@/lib/logger";
+import { createMockLockSqlHandlers, createMockLockStore } from "../helpers/mock-discovery-lock";
+
+const lockStore = createMockLockStore();
+const lockSql = createMockLockSqlHandlers(lockStore);
 import {
   calculateJobMatch,
   calculatePreparedJobMatch,
@@ -96,6 +100,9 @@ const { prismaMock, withUserDbMock, jobMatchStore, notifStore, txMock } = vi.hoi
     notifStore: notifs,
     txMock: tx,
     prismaMock: {
+      $queryRaw: vi.fn(),
+      $executeRaw: vi.fn(),
+      $transaction: vi.fn(),
       job: {
         findMany: vi.fn(),
         update: vi.fn(),
@@ -106,6 +113,7 @@ const { prismaMock, withUserDbMock, jobMatchStore, notifStore, txMock } = vi.hoi
         findFirst: vi.fn(),
         create: vi.fn(),
         update: vi.fn(),
+        updateMany: vi.fn(),
       },
       profile: {
         findMany: vi.fn(),
@@ -123,6 +131,16 @@ const { prismaMock, withUserDbMock, jobMatchStore, notifStore, txMock } = vi.hoi
 vi.mock("@/lib/prisma", () => ({
   prisma: prismaMock,
   withUserDb: withUserDbMock,
+  withUserDbFenced: vi.fn(
+    async (
+      userId: string,
+      beforeRoleSwitch: (txArg: typeof prismaMock) => Promise<void>,
+      fn: (txArg: typeof txMock) => Promise<unknown>
+    ) => {
+      await beforeRoleSwitch(prismaMock);
+      return withUserDbMock(userId, fn);
+    }
+  ),
 }));
 
 import { runWorldwideDiscovery } from "@/services/discovery/engine";
@@ -215,6 +233,13 @@ function makeNormalizedNewJob(sourceId: string) {
 describe("Stage 7F-D3 — Keyset Profile Pagination, Projections, Prepared Matching & Notification Isolation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    lockStore.reset();
+    prismaMock.$queryRaw.mockImplementation(lockSql.$queryRaw);
+    prismaMock.$executeRaw.mockImplementation(lockSql.$executeRaw);
+    prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => Promise<unknown>) =>
+      fn(prismaMock)
+    );
+    prismaMock.discoveryRun.updateMany.mockResolvedValue({ count: 1 });
     jobMatchStore.clear();
     notifStore.length = 0;
     withUserDbMock.mockImplementation(async (userId: string, fn: (txArg: typeof txMock) => Promise<unknown>) => {
@@ -527,7 +552,7 @@ describe("Stage 7F-D3 — Keyset Profile Pagination, Projections, Prepared Match
     expect(summary.matchesCreated).toBe(3);
     expect(summary.status).toBe("PARTIAL");
 
-    const runErrors = prismaMock.discoveryRun.update.mock.calls[0]?.[0]?.data?.errors;
+    const runErrors = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data?.errors;
     expect(runErrors).toEqual([
       {
         source: "MATCH_NOTIFICATION",

@@ -6,6 +6,10 @@ import type {
   JobSourceAdapter,
   NormalizedJob,
 } from "@/services/discovery/types";
+import { createMockLockSqlHandlers, createMockLockStore } from "../helpers/mock-discovery-lock";
+
+const lockStore = createMockLockStore();
+const lockSql = createMockLockSqlHandlers(lockStore);
 
 const { prismaMock, withUserDbMock, txMock } = vi.hoisted(() => {
   const tx = {
@@ -26,10 +30,14 @@ const { prismaMock, withUserDbMock, txMock } = vi.hoisted(() => {
       fn(tx)
     ),
     prismaMock: {
+      $queryRaw: vi.fn(),
+      $executeRaw: vi.fn(),
+      $transaction: vi.fn(),
       discoveryRun: {
         findFirst: vi.fn(async () => null),
         create: vi.fn(async () => ({ id: "run-e3b-1" })),
         update: vi.fn(async (args: unknown) => args),
+        updateMany: vi.fn(async () => ({ count: 1 })),
       },
       job: {
         findMany: vi.fn(async () => [] as unknown[]),
@@ -49,6 +57,16 @@ const { prismaMock, withUserDbMock, txMock } = vi.hoisted(() => {
 vi.mock("@/lib/prisma", () => ({
   prisma: prismaMock,
   withUserDb: withUserDbMock,
+  withUserDbFenced: vi.fn(
+    async (
+      userId: string,
+      beforeRoleSwitch: (txArg: typeof prismaMock) => Promise<void>,
+      fn: (txArg: typeof txMock) => Promise<unknown>
+    ) => {
+      await beforeRoleSwitch(prismaMock);
+      return withUserDbMock(userId, fn);
+    }
+  ),
 }));
 
 import { runWorldwideDiscovery } from "@/services/discovery/engine";
@@ -113,9 +131,16 @@ function makeProfile(index: number) {
 describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cancellation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    lockStore.reset();
+    prismaMock.$queryRaw.mockImplementation(lockSql.$queryRaw);
+    prismaMock.$executeRaw.mockImplementation(lockSql.$executeRaw);
+    prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => Promise<unknown>) =>
+      fn(prismaMock)
+    );
     prismaMock.discoveryRun.findFirst.mockResolvedValue(null);
     prismaMock.discoveryRun.create.mockResolvedValue({ id: "run-e3b-1" });
     prismaMock.discoveryRun.update.mockImplementation(async (args: unknown) => args);
+    prismaMock.discoveryRun.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.job.findMany.mockResolvedValue([]);
     prismaMock.job.updateMany.mockResolvedValue({ count: 0 });
     prismaMock.job.update.mockResolvedValue({});
@@ -183,7 +208,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
     expect(prismaMock.job.upsert).toHaveBeenCalledTimes(1);
     expect(prismaMock.job.updateMany).toHaveBeenCalledTimes(1); // expiry
     expect(withUserDbMock).toHaveBeenCalledTimes(2); // match + notification
-    expect(prismaMock.discoveryRun.update).toHaveBeenCalledWith(
+    expect(prismaMock.discoveryRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: "COMPLETED",
@@ -219,7 +244,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
     expect(summary.status).toBe("FAILED");
     expect(summary.sourceStatuses.SRC_A?.status).toBe("ERROR");
     expect(summary.sourceStatuses.SRC_B?.status).toBe("ERROR");
-    expect(prismaMock.discoveryRun.update).toHaveBeenCalledWith(
+    expect(prismaMock.discoveryRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: "FAILED",
@@ -247,7 +272,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
 
     expect(fetchMetaSpy).not.toHaveBeenCalled();
     expect(summary.status).toBe("FAILED");
-    expect(prismaMock.discoveryRun.update).toHaveBeenCalledWith(
+    expect(prismaMock.discoveryRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: "FAILED",
@@ -397,7 +422,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
       await new Promise((r) => setImmediate(r));
     }
     expect(upsertCalls).toBe(4);
-    expect(prismaMock.discoveryRun.update).not.toHaveBeenCalled();
+    expect(prismaMock.discoveryRun.updateMany).not.toHaveBeenCalled();
 
     // Resolve all 4 in-flight writes and ensure finalization waits for them
     firstBatchDeferreds.forEach((d, i) => d.resolve({ id: `db-j-${i + 1}` }));
@@ -409,7 +434,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
     // Expiry and matching skipped after persistence cancellation
     expect(prismaMock.job.updateMany).not.toHaveBeenCalled();
     expect(prismaMock.profile.findMany).not.toHaveBeenCalled();
-    expect(prismaMock.discoveryRun.update).toHaveBeenCalledWith(
+    expect(prismaMock.discoveryRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: "PARTIAL",
@@ -488,10 +513,17 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
 
     // Now verify matching stops before starting even the next user's transaction when cancelled mid-batch
     vi.clearAllMocks();
+    lockStore.reset();
+    prismaMock.$queryRaw.mockImplementation(lockSql.$queryRaw);
+    prismaMock.$executeRaw.mockImplementation(lockSql.$executeRaw);
+    prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => Promise<unknown>) =>
+      fn(prismaMock)
+    );
     let midBatchNow = 20_000;
     prismaMock.discoveryRun.findFirst.mockResolvedValue(null);
     prismaMock.discoveryRun.create.mockResolvedValue({ id: "run-e3b-2" });
     prismaMock.discoveryRun.update.mockImplementation(async (args: unknown) => args);
+    prismaMock.discoveryRun.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.job.findMany
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
@@ -639,7 +671,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
 
     const summary = await runPromise;
     expect(summary.status).toBe("FAILED");
-    expect(prismaMock.discoveryRun.update).toHaveBeenCalledWith(
+    expect(prismaMock.discoveryRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: "FAILED",
@@ -747,7 +779,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
 
     const summary = await runPromise;
     expect(summary.status).toBe("FAILED");
-    expect(prismaMock.discoveryRun.update).toHaveBeenCalledWith(
+    expect(prismaMock.discoveryRun.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: "FAILED",

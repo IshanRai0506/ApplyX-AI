@@ -7,8 +7,15 @@ import {
   workableAdapter,
 } from "@/services/discovery/adapters/ats-public";
 import { inferExperienceLevel, type NormalizedJob } from "@/services/discovery/types";
+import { createMockLockSqlHandlers, createMockLockStore } from "../helpers/mock-discovery-lock";
+
+const lockStore = createMockLockStore();
+const lockSql = createMockLockSqlHandlers(lockStore);
 
 const prismaMock = vi.hoisted(() => ({
+  $queryRaw: vi.fn(),
+  $executeRaw: vi.fn(),
+  $transaction: vi.fn(),
   job: {
     findMany: vi.fn(),
     update: vi.fn(),
@@ -19,6 +26,7 @@ const prismaMock = vi.hoisted(() => ({
     findFirst: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
+    updateMany: vi.fn(),
   },
   profile: {
     findMany: vi.fn(),
@@ -28,6 +36,7 @@ const prismaMock = vi.hoisted(() => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: prismaMock,
   withUserDb: vi.fn(),
+  withUserDbFenced: vi.fn(),
 }));
 
 import { runWorldwideDiscovery } from "@/services/discovery/engine";
@@ -78,6 +87,13 @@ function mockJsonResponse(body: unknown, status = 200) {
 }
 
 beforeEach(() => {
+  lockStore.reset();
+  prismaMock.$queryRaw.mockImplementation(lockSql.$queryRaw);
+  prismaMock.$executeRaw.mockImplementation(lockSql.$executeRaw);
+  prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => Promise<unknown>) =>
+    fn(prismaMock)
+  );
+  prismaMock.discoveryRun.updateMany.mockResolvedValue({ count: 1 });
   savedEnv = {};
   for (const key of ENV_KEYS) {
     savedEnv[key] = process.env[key];

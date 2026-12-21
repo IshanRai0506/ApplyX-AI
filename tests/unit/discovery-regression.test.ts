@@ -8,27 +8,20 @@ import {
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 import type { JobSourceAdapter } from "@/services/discovery/types";
+import { buildMockTxFromPrisma, createMockLockStore } from "../helpers/mock-discovery-lock";
 
 describe("Discovery engine regression (overlap lock, source isolation, staleness)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("blocks overlapping discovery runs started within the last 10 minutes", async () => {
-    vi.spyOn(prisma.discoveryRun, "findFirst").mockResolvedValueOnce({
-      id: "run-active",
-      triggeredBy: "CRON",
-      status: "RUNNING",
-      sourcesQueried: 8,
-      jobsFound: 0,
-      newJobs: 0,
-      expiredRemoved: 0,
-      matchesCreated: 0,
-      sourceStatuses: null,
-      errors: null,
-      startedAt: new Date(),
-      finishedAt: null,
-    });
+  it("blocks overlapping discovery runs with an active unexpired lock", async () => {
+    const lockStore = createMockLockStore();
+    lockStore.setActiveLock("worldwide_discovery", "run-active", "owner-active", 180_000);
+    vi.spyOn(prisma, "$transaction").mockImplementation(
+      (async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(buildMockTxFromPrisma(prisma, lockStore))) as never
+    );
 
     await expect(
       runWorldwideDiscovery({ triggeredBy: "CRON", adapters: [] })
@@ -36,8 +29,12 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
   });
 
   it("sanitizes uncaught ENGINE errors, preserves accumulated errors, and avoids leaking custom names or raw messages", async () => {
+    const lockStore = createMockLockStore();
+    vi.spyOn(prisma, "$transaction").mockImplementation(
+      (async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(buildMockTxFromPrisma(prisma, lockStore))) as never
+    );
     const errorLogSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
-    vi.spyOn(prisma.discoveryRun, "findFirst").mockResolvedValueOnce(null);
     vi.spyOn(prisma.discoveryRun, "create").mockResolvedValueOnce({
       id: "run-err-sanitize",
       triggeredBy: "CRON",
@@ -58,7 +55,9 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
     );
     sensitivePrismaErr.name = "CUSTOM_LEAKED_PRISMA_NAME";
     vi.spyOn(prisma.job, "findMany").mockRejectedValueOnce(sensitivePrismaErr);
-    const runUpdateSpy = vi.spyOn(prisma.discoveryRun, "update").mockResolvedValueOnce({} as never);
+    const runUpdateSpy = vi
+      .spyOn(prisma.discoveryRun, "updateMany")
+      .mockResolvedValueOnce({ count: 1 });
 
     const failingAdapter: JobSourceAdapter = {
       name: "BROKEN_ADAPTER",
@@ -90,8 +89,12 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
   });
 
   it("logs finalization failures safely and preserves the original error without double-updating", async () => {
+    const lockStore = createMockLockStore();
+    vi.spyOn(prisma, "$transaction").mockImplementation(
+      (async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(buildMockTxFromPrisma(prisma, lockStore))) as never
+    );
     const errorLogSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
-    vi.spyOn(prisma.discoveryRun, "findFirst").mockResolvedValueOnce(null);
     vi.spyOn(prisma.discoveryRun, "create").mockResolvedValueOnce({
       id: "run-finalize-fail",
       triggeredBy: "CRON",
@@ -112,7 +115,9 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
 
     const finalizeErr = new Error("DB secret finalize failure");
     finalizeErr.name = "PrismaClientKnownRequestError";
-    const runUpdateSpy = vi.spyOn(prisma.discoveryRun, "update").mockRejectedValueOnce(finalizeErr);
+    const runUpdateSpy = vi
+      .spyOn(prisma.discoveryRun, "updateMany")
+      .mockRejectedValueOnce(finalizeErr);
 
     await expect(
       runWorldwideDiscovery({ triggeredBy: "CRON", adapters: [] })
@@ -131,8 +136,12 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
   });
 
   it("logs secondary FAILED-state persistence failure and rethrows the primary execution error", async () => {
+    const lockStore = createMockLockStore();
+    vi.spyOn(prisma, "$transaction").mockImplementation(
+      (async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(buildMockTxFromPrisma(prisma, lockStore))) as never
+    );
     const errorLogSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
-    vi.spyOn(prisma.discoveryRun, "findFirst").mockResolvedValueOnce(null);
     vi.spyOn(prisma.discoveryRun, "create").mockResolvedValueOnce({
       id: "run-double-fail",
       triggeredBy: "CRON",
@@ -151,7 +160,7 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
     const primaryErr = new Error("primary synthetic failure");
     const secondaryErr = new Error("secondary db secret failure");
     vi.spyOn(prisma.job, "findMany").mockRejectedValueOnce(primaryErr);
-    vi.spyOn(prisma.discoveryRun, "update").mockRejectedValueOnce(secondaryErr);
+    vi.spyOn(prisma.discoveryRun, "updateMany").mockRejectedValueOnce(secondaryErr);
 
     await expect(
       runWorldwideDiscovery({ triggeredBy: "CRON", adapters: [] })
@@ -179,7 +188,11 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
   });
 
   it("isolates failing adapters so healthy adapters still persist jobs and marks PARTIAL status", async () => {
-    vi.spyOn(prisma.discoveryRun, "findFirst").mockResolvedValueOnce(null);
+    const lockStore = createMockLockStore();
+    vi.spyOn(prisma, "$transaction").mockImplementation(
+      (async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(buildMockTxFromPrisma(prisma, lockStore))) as never
+    );
     vi.spyOn(prisma.discoveryRun, "create").mockResolvedValueOnce({
       id: "run-1",
       triggeredBy: "MANUAL",
@@ -199,7 +212,9 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
     const upsertSpy = vi.spyOn(prisma.job, "upsert").mockResolvedValue({} as never);
     const updateManySpy = vi.spyOn(prisma.job, "updateMany").mockResolvedValueOnce({ count: 2 });
     vi.spyOn(prisma.profile, "findMany").mockResolvedValueOnce([]);
-    const runUpdateSpy = vi.spyOn(prisma.discoveryRun, "update").mockResolvedValueOnce({} as never);
+    const runUpdateSpy = vi
+      .spyOn(prisma.discoveryRun, "updateMany")
+      .mockResolvedValueOnce({ count: 1 });
 
     const failingAdapter: JobSourceAdapter = {
       name: "BROKEN_SOURCE",

@@ -4,6 +4,7 @@ import { greenhouseAdapter } from "@/services/discovery/adapters/ats-public";
 import { runWorldwideDiscovery } from "@/services/discovery/engine";
 import { prisma } from "@/lib/prisma";
 import type { JobSourceAdapter, NormalizedJob } from "@/services/discovery/types";
+import { buildMockTxFromPrisma, createMockLockStore } from "../helpers/mock-discovery-lock";
 
 function sampleNormalizedJob(overrides: Partial<NormalizedJob> = {}): NormalizedJob {
   return {
@@ -268,6 +269,11 @@ describe("Stage 7D-A — Discovery engine integration & false-expiry protection"
   });
 
   function stubEngineDb() {
+    const lockStore = createMockLockStore();
+    vi.spyOn(prisma, "$transaction").mockImplementation(
+      (async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(buildMockTxFromPrisma(prisma, lockStore))) as never
+    );
     vi.spyOn(prisma.discoveryRun, "findFirst").mockResolvedValueOnce(null);
     vi.spyOn(prisma.discoveryRun, "create").mockResolvedValueOnce({
       id: "run-7da",
@@ -287,7 +293,7 @@ describe("Stage 7D-A — Discovery engine integration & false-expiry protection"
     vi.spyOn(prisma.job, "upsert").mockResolvedValue({ id: "j-new" } as never);
     const expireSpy = vi.spyOn(prisma.job, "updateMany").mockResolvedValueOnce({ count: 0 });
     vi.spyOn(prisma.profile, "findMany").mockResolvedValueOnce([]);
-    vi.spyOn(prisma.discoveryRun, "update").mockResolvedValueOnce({} as never);
+    vi.spyOn(prisma.discoveryRun, "updateMany").mockResolvedValueOnce({ count: 1 });
     return { expireSpy };
   }
 

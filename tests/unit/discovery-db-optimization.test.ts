@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NormalizedJob } from "@/services/discovery/types";
+import { createMockLockSqlHandlers, createMockLockStore } from "../helpers/mock-discovery-lock";
+
+const lockStore = createMockLockStore();
+const lockSql = createMockLockSqlHandlers(lockStore);
 
 const prismaMock = vi.hoisted(() => ({
+  $queryRaw: vi.fn(),
+  $executeRaw: vi.fn(),
+  $transaction: vi.fn(),
   job: {
     findMany: vi.fn(),
     update: vi.fn(),
@@ -12,6 +19,7 @@ const prismaMock = vi.hoisted(() => ({
     findFirst: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
+    updateMany: vi.fn(),
   },
   profile: {
     findMany: vi.fn(),
@@ -21,6 +29,7 @@ const prismaMock = vi.hoisted(() => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: prismaMock,
   withUserDb: vi.fn(),
+  withUserDbFenced: vi.fn(),
 }));
 
 import { runWorldwideDiscovery } from "@/services/discovery/engine";
@@ -74,9 +83,16 @@ function makeJob(overrides: Partial<NormalizedJob> = {}): NormalizedJob {
 describe("Stage 7F-C — Database Query & Write Optimization", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    lockStore.reset();
+    prismaMock.$queryRaw.mockImplementation(lockSql.$queryRaw);
+    prismaMock.$executeRaw.mockImplementation(lockSql.$executeRaw);
+    prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => Promise<unknown>) =>
+      fn(prismaMock)
+    );
     prismaMock.discoveryRun.findFirst.mockResolvedValue(null);
     prismaMock.discoveryRun.create.mockResolvedValue({ id: "run-7fc" });
     prismaMock.discoveryRun.update.mockResolvedValue({ id: "run-7fc" });
+    prismaMock.discoveryRun.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.profile.findMany.mockResolvedValue([]);
     prismaMock.job.updateMany.mockResolvedValue({ count: 0 });
     prismaMock.job.update.mockResolvedValue({});
@@ -316,7 +332,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
 
     // Failure recorded in DiscoveryRun errors and status becomes PARTIAL
     expect(summary.status).toBe("PARTIAL");
-    const finalUpdate = prismaMock.discoveryRun.update.mock.calls[0]?.[0]?.data;
+    const finalUpdate = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data;
     expect(finalUpdate.errors).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -414,7 +430,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
       "SELECT_SECRET_TOKEN_CUSTOM_ERROR"
     );
     expect(summary.status).toBe("PARTIAL");
-    const finalErrors = prismaMock.discoveryRun.update.mock.calls[0]?.[0]?.data?.errors;
+    const finalErrors = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data?.errors;
     expect(finalErrors).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ source: "REFRESH_BATCH" }),
@@ -656,7 +672,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
 
     expect(summary.newJobs).toBe(1); // Only gh:upsert-ok counted
     expect(summary.status).toBe("PARTIAL");
-    const finalErrors = prismaMock.discoveryRun.update.mock.calls[0]?.[0]?.data?.errors;
+    const finalErrors = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data?.errors;
     expect(finalErrors).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

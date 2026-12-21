@@ -9,6 +9,7 @@ import {
 import { deduplicateJobs, runWorldwideDiscovery } from "@/services/discovery/engine";
 import type { JobSourceAdapter, NormalizedJob } from "@/services/discovery/types";
 import { prisma } from "@/lib/prisma";
+import { buildMockTxFromPrisma, createMockLockStore } from "../helpers/mock-discovery-lock";
 
 function makeJob(overrides: Partial<NormalizedJob> = {}): NormalizedJob {
   return {
@@ -235,6 +236,11 @@ describe("Stage 7B — Cross-source deduplication & freshness protection", () =>
   });
 
   it("refreshes existing active public job on cross-source match without creating duplicates or breaking relations, and protects failed sources from expiration", async () => {
+    const lockStore = createMockLockStore();
+    vi.spyOn(prisma, "$transaction").mockImplementation(
+      (async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn(buildMockTxFromPrisma(prisma, lockStore))) as never
+    );
     vi.spyOn(prisma.discoveryRun, "findFirst").mockResolvedValueOnce(null);
     vi.spyOn(prisma.discoveryRun, "create").mockResolvedValueOnce({
       id: "run-7b",
@@ -278,7 +284,7 @@ describe("Stage 7B — Cross-source deduplication & freshness protection", () =>
     const upsertSpy = vi.spyOn(prisma.job, "upsert").mockResolvedValue({} as never);
     const expireSpy = vi.spyOn(prisma.job, "updateMany").mockResolvedValueOnce({ count: 0 });
     vi.spyOn(prisma.profile, "findMany").mockResolvedValueOnce([]);
-    vi.spyOn(prisma.discoveryRun, "update").mockResolvedValueOnce({} as never);
+    vi.spyOn(prisma.discoveryRun, "updateMany").mockResolvedValueOnce({ count: 1 });
 
     const greenhouseAdapterMock: JobSourceAdapter = {
       name: "GREENHOUSE",

@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "@/lib/logger";
+import { createMockLockSqlHandlers, createMockLockStore } from "../helpers/mock-discovery-lock";
+
+const lockStore = createMockLockStore();
+const lockSql = createMockLockSqlHandlers(lockStore);
 
 type MatchRow = {
   userId: string;
@@ -94,6 +98,9 @@ const { prismaMock, withUserDbMock, jobMatchStore, txMock } = vi.hoisted(() => {
     jobMatchStore: store,
     txMock: tx,
     prismaMock: {
+      $queryRaw: vi.fn(),
+      $executeRaw: vi.fn(),
+      $transaction: vi.fn(),
       job: {
         findMany: vi.fn(),
         update: vi.fn(),
@@ -104,6 +111,7 @@ const { prismaMock, withUserDbMock, jobMatchStore, txMock } = vi.hoisted(() => {
         findFirst: vi.fn(),
         create: vi.fn(),
         update: vi.fn(),
+        updateMany: vi.fn(),
       },
       profile: {
         findMany: vi.fn(),
@@ -121,6 +129,16 @@ const { prismaMock, withUserDbMock, jobMatchStore, txMock } = vi.hoisted(() => {
 vi.mock("@/lib/prisma", () => ({
   prisma: prismaMock,
   withUserDb: withUserDbMock,
+  withUserDbFenced: vi.fn(
+    async (
+      userId: string,
+      beforeRoleSwitch: (txArg: typeof prismaMock) => Promise<void>,
+      fn: (txArg: typeof txMock) => Promise<unknown>
+    ) => {
+      await beforeRoleSwitch(prismaMock);
+      return withUserDbMock(userId, fn);
+    }
+  ),
 }));
 
 import { runWorldwideDiscovery } from "@/services/discovery/engine";
@@ -257,10 +275,17 @@ function seedDeterministicRow(
 describe("Stage 7F-D1 & 7F-D2 — Matching Correctness, AI Preservation, Error Reporting & Write Optimization", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    lockStore.reset();
+    prismaMock.$queryRaw.mockImplementation(lockSql.$queryRaw);
+    prismaMock.$executeRaw.mockImplementation(lockSql.$executeRaw);
+    prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => Promise<unknown>) =>
+      fn(prismaMock)
+    );
     jobMatchStore.clear();
     prismaMock.discoveryRun.findFirst.mockResolvedValue(null);
     prismaMock.discoveryRun.create.mockResolvedValue({ id: "run-7fd2" });
     prismaMock.discoveryRun.update.mockResolvedValue({ id: "run-7fd2" });
+    prismaMock.discoveryRun.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.job.updateMany.mockResolvedValue({ count: 0 });
     prismaMock.job.update.mockResolvedValue({});
   });
@@ -547,7 +572,7 @@ describe("Stage 7F-D1 & 7F-D2 — Matching Correctness, AI Preservation, Error R
     expect(summary.status).toBe("PARTIAL");
 
     // DiscoveryRun.errors records sanitized MATCH_USER error
-    const runUpdateData = prismaMock.discoveryRun.update.mock.calls[0]?.[0]?.data;
+    const runUpdateData = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data;
     expect(runUpdateData.status).toBe("PARTIAL");
     expect(runUpdateData.errors).toEqual([
       {
@@ -612,7 +637,7 @@ describe("Stage 7F-D1 & 7F-D2 — Matching Correctness, AI Preservation, Error R
     expect(summary.status).toBe("PARTIAL");
     expect(summary.matchesCreated).toBe(0);
 
-    const runErrors = prismaMock.discoveryRun.update.mock.calls[0]?.[0]?.data?.errors;
+    const runErrors = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data?.errors;
     expect(runErrors).toEqual([
       {
         source: "MATCH_USER",
