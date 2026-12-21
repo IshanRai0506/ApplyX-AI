@@ -134,7 +134,7 @@ const KNOWN_SKILLS = [
 ];
 
 /**
- * Deterministic, factual local parser used when OpenAI is unconfigured or unavailable.
+ * Deterministic, factual local parser used when Gemini is unconfigured or unavailable.
  * Extracts only verifiable contact info, links, and explicit skill/section matches from text.
  */
 export function parseResumeLocally(extractedText: string): ParsedResumeData {

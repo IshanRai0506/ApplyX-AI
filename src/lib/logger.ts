@@ -4,6 +4,7 @@ const REDACTED_KEYS = new Set([
   "access_token",
   "refresh_token",
   "apiKey",
+  "GEMINI_API_KEY",
   "OPENAI_API_KEY",
   "SUPABASE_SERVICE_ROLE_KEY",
   "extractedText",

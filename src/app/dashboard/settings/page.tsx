@@ -147,8 +147,8 @@ export default function SettingsPage() {
         <CardHeader>
           <CardTitle>AI Provider Health &amp; Privacy Consent</CardTitle>
           <CardDescription>
-            Verify live AI provider connectivity (Gemini default, Groq backup, optional OpenAI)
-            and control whether PII-redacted career data may be sent externally.
+            Verify live Google Gemini API connectivity and control whether PII-redacted career data
+            may be sent externally.
           </CardDescription>
         </CardHeader>
         <CardContent>

@@ -126,7 +126,7 @@ export async function POST(request: NextRequest) {
     warning = "Could not extract text automatically. You can still enter your profile manually.";
   }
 
-  // Parse structured candidate data with AI if text is available and OpenAI is configured
+  // Parse structured candidate data with Gemini AI if text is available and consented
   let parsedData: unknown = null;
   let parseStatus = isScannedPdf ? "FAILED" : "PENDING";
   let parseError: string | null = warning ?? null;

@@ -6,7 +6,7 @@ AI-powered job search, resume optimization, worldwide job discovery, and One-Cli
 - **Frontend**: Next.js 15 (App Router), React 19, TypeScript (strict), Tailwind CSS v4, Lucide Icons
 - **Backend & Auth**: Next.js Route Handlers, Supabase Auth (Email + Google OAuth), Supabase SSR
 - **Database & Storage**: Supabase PostgreSQL, Prisma ORM, PostgreSQL Row-Level Security (RLS), Private Supabase Storage (`resumes` bucket)
-- **AI & Infrastructure**: OpenAI API (structured Zod-validated outputs), Upstash Redis (rate limiting), Vercel Cron
+- **AI & Infrastructure**: Google Gemini API (structured Zod-validated outputs), Upstash Redis (rate limiting), Vercel Cron
 - **Testing**: Vitest, Playwright
 
 ## Local Setup
@@ -16,7 +16,7 @@ AI-powered job search, resume optimization, worldwide job discovery, and One-Cli
    npx prisma generate
    ```
 2. **Configure environment variables**:
-   Copy `.env.example` to `.env.local` and fill in your Supabase, OpenAI, Upstash, and `CRON_SECRET` values.
+   Copy `.env.example` to `.env.local` and fill in your Supabase, Gemini (`GEMINI_API_KEY`), Upstash, and `CRON_SECRET` values.
 3. **Initialize database & RLS**:
    ```bash
    node --env-file=.env.local -e "require('child_process').execSync('npx prisma db push', { stdio: 'inherit' })"

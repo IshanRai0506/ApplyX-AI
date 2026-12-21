@@ -11,9 +11,7 @@
 | `DATABASE_URL` | Yes | PostgreSQL pooled connection string (`?pgbouncer=true&connection_limit=1` on serverless) |
 | `DIRECT_URL` | Yes | Direct PostgreSQL connection string for Prisma migrations |
 | `GEMINI_API_KEY` | Recommended | Free-tier / primary structured AI provider (`gemini-3.1-flash-lite-preview`) |
-| `GROQ_API_KEY` | Recommended | Fast backup structured AI provider (`llama-3.3-70b-versatile`) |
-| `OPENAI_API_KEY` | Optional | Optional fallback structured AI provider (`gpt-4o-mini`) |
-| `AI_PROVIDER` | Optional | `auto` (default), `gemini`, `groq`, or `openai` |
+| `AI_PROVIDER` | Optional | `gemini` (sole external AI provider) |
 | `CRON_SECRET` | Yes | Bearer secret protecting `/api/cron/discover-jobs` |
 
 > **Fallback behavior:** If no external AI provider key succeeds or quota is exhausted, `/api/ai/answers`, `/api/ai/cover-letter`, `/api/interviews`, `/api/interviews/feedback`, and `/api/jobs/analyze` return profile-grounded deterministic outputs with `isFallback: true` and `provider: "deterministic"` without fabricating facts.

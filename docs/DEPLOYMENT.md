@@ -3,7 +3,7 @@
 ## 1. Prerequisites
 - Node.js 20+ (tested on v26.14.0)
 - Supabase project (PostgreSQL + Auth + Storage)
-- Google Gemini API key (free tier supported, default provider) or Groq API key (OpenAI is optional and not required)
+- Google Gemini API key (`GEMINI_API_KEY`, free tier supported — sole external AI provider)
 - Upstash Redis database (optional in dev; recommended for production rate limiting)
 - Vercel account for deployment
 
@@ -15,9 +15,7 @@ Copy `.env.example` to `.env.local` and populate:
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`: Supabase anon public key
 - `SUPABASE_SERVICE_ROLE_KEY`: Server-only service role key (used strictly for private storage signed URLs and account deletion)
 - `GEMINI_API_KEY` & `GEMINI_MODEL`: Server-only Google Gemini API key and free-tier model (default: `gemini-3.1-flash-lite-preview`)
-- `GROQ_API_KEY` & `GROQ_MODEL`: Optional server-only Groq API key and model (default: `llama-3.3-70b-versatile`)
-- `OPENAI_API_KEY` & `OPENAI_MODEL`: Optional server-only OpenAI key (disabled unless explicitly configured)
-- `AI_PROVIDER`: `auto` (default: `gemini -> groq -> openai`), `gemini`, `groq`, or `openai`
+- `AI_PROVIDER`: `gemini` (sole external AI provider; deterministic local fallbacks remain available when unconfigured or declined)
 - `AI_DAILY_REQUEST_LIMIT` & `AI_DAILY_TOKEN_LIMIT`: Per-user daily quotas (defaults: `50` requests, `100000` tokens)
 - `UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN`: Distributed rate limiting
 - `NEXT_PUBLIC_APP_URL`: `http://localhost:3000` locally, or your production Vercel domain
@@ -52,7 +50,7 @@ npm run build        # Production build
 1. Use a **separate staging Supabase project** and separate staging Upstash Redis instance so staging tests never touch production user data.
 2. Push repository to GitHub (after review/approval).
 3. Import project in Vercel (or create a Preview/Staging branch).
-4. Add all environment variables from `.env.example` in Vercel Project Settings → Environment Variables (including a strong `CRON_SECRET` and `GEMINI_API_KEY` or `GROQ_API_KEY`).
+4. Add all environment variables from `.env.example` in Vercel Project Settings → Environment Variables (including a strong `CRON_SECRET` and `GEMINI_API_KEY`).
 5. Deploy (`postinstall` runs `prisma generate` automatically before `next build`).
 6. Verify `/api/health` returns `200 OK` and authenticated `/api/ai/health` returns `{ ok: true }` for your configured AI provider.
 
