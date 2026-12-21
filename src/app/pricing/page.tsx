@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Check } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { StaggerGroup } from "@/components/motion/reveal";
 
 export const metadata: Metadata = {
   title: "Pricing",
@@ -62,35 +64,43 @@ export default function PricingPage() {
   return (
     <div className="flex min-h-screen flex-col">
       <Navbar />
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-16 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-2xl text-center">
-          <h1 className="text-4xl font-bold tracking-tight">Transparent Pricing</h1>
-          <p className="mt-3 text-muted-foreground">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+        <PageEnter className="mx-auto max-w-2xl text-center">
+          <Badge variant="outline" className="mb-3 border-primary/30 bg-primary/5 text-primary">
+            Simple Plans
+          </Badge>
+          <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">Transparent Pricing</h1>
+          <p className="mt-3 leading-relaxed text-muted-foreground">
             Start free and upgrade only when you need high-volume AI tailoring and interview
             coaching.
           </p>
-        </div>
+        </PageEnter>
 
-        <div className="mt-12 grid gap-6 lg:grid-cols-3">
+        <StaggerGroup className="mt-12 grid gap-6 lg:grid-cols-3">
           {TIERS.map((tier) => (
             <Card
               key={tier.name}
+              data-motion-item
               className={
-                tier.highlighted ? "border-indigo-600 shadow-md dark:border-indigo-500" : ""
+                tier.highlighted
+                  ? "flex flex-col border-indigo-600 shadow-lg ring-1 ring-indigo-600/20 transition-all duration-200 hover:-translate-y-0.5 dark:border-indigo-500 dark:ring-indigo-500/30"
+                  : "flex flex-col transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
               }
             >
               <CardHeader>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <CardTitle className="text-xl">{tier.name}</CardTitle>
                   {tier.highlighted && <Badge>Recommended</Badge>}
                 </div>
                 <div className="mt-3 flex items-baseline gap-1">
-                  <span className="text-4xl font-bold">{tier.price}</span>
+                  <span className="text-4xl font-bold tabular-nums">{tier.price}</span>
                   <span className="text-sm text-muted-foreground">/ {tier.period}</span>
                 </div>
-                <p className="mt-2 text-sm text-muted-foreground">{tier.description}</p>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+                  {tier.description}
+                </p>
               </CardHeader>
-              <CardContent>
+              <CardContent className="flex-1">
                 <ul className="space-y-2.5 text-sm">
                   {tier.features.map((f) => (
                     <li key={f} className="flex items-start gap-2">
@@ -111,7 +121,7 @@ export default function PricingPage() {
               </CardFooter>
             </Card>
           ))}
-        </div>
+        </StaggerGroup>
       </main>
       <Footer />
     </div>

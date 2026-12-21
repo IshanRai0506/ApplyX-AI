@@ -371,10 +371,10 @@ export function ApplicationDetailDrawer({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs data-[state=open]:animate-in data-[state=closed]:animate-out" />
+        <DialogPrimitive.Overlay className="applyx-overlay fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs" />
         <DialogPrimitive.Content
           aria-describedby="application-drawer-description"
-          className="fixed inset-0 z-50 flex flex-col bg-card shadow-2xl sm:inset-y-0 sm:left-auto sm:right-0 sm:w-full sm:max-w-2xl sm:border-l sm:border-border"
+          className="applyx-drawer fixed inset-0 z-50 flex flex-col bg-card shadow-2xl sm:inset-y-0 sm:left-auto sm:right-0 sm:w-full sm:max-w-2xl sm:border-l sm:border-border"
         >
           {/* Sticky Header */}
           <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-4 sm:px-6">

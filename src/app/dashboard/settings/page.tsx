@@ -5,49 +5,86 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { Download, Trash2 } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { AlertCircle, Download, Loader2, Trash2 } from "lucide-react";
 
 export default function SettingsPage() {
   const router = useRouter();
   const { toast } = useToast();
   const [services, setServices] = useState<Record<string, unknown> | null>(null);
+  const [healthLoading, setHealthLoading] = useState(true);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const loadHealth = async () => {
+    setHealthLoading(true);
+    setHealthError(null);
+    try {
+      const res = await fetch("/api/health");
+      if (!res.ok) throw new Error("Health check failed");
+      const data = await res.json();
+      setServices(data.services ?? null);
+    } catch {
+      setHealthError("Could not retrieve service health status right now.");
+    } finally {
+      setHealthLoading(false);
+    }
+  };
+
   useEffect(() => {
-    fetch("/api/health")
-      .then((r) => r.json())
-      .then((d) => setServices(d.services ?? null))
-      .catch(() => {});
+    loadHealth();
   }, []);
 
   const handleDeleteAccount = async () => {
-    const confirmed = window.confirm(
-      "Are you sure you want to permanently delete your ApplyX AI account and all resumes, applications, and profile data? This cannot be undone."
-    );
-    if (!confirmed) return;
-
+    if (deleting) return;
     setDeleting(true);
-    const res = await fetch("/api/profile", { method: "DELETE" });
-    setDeleting(false);
-
-    if (res.ok) {
-      toast({ title: "Account deleted", variant: "success" });
-      router.push("/");
-      router.refresh();
-    } else {
-      toast({ title: "Account deletion failed", variant: "error" });
+    try {
+      const res = await fetch("/api/profile", { method: "DELETE" });
+      if (res.ok) {
+        setDeleteDialogOpen(false);
+        toast({ title: "Account deleted", variant: "success" });
+        router.push("/");
+        router.refresh();
+      } else {
+        const data = await res.json().catch(() => null);
+        toast({
+          title: "Account deletion failed",
+          description: typeof data?.error === "string" ? data.error : "Please try again.",
+          variant: "error",
+        });
+      }
+    } catch {
+      toast({
+        title: "Account deletion failed",
+        description: "Network error. Please try again.",
+        variant: "error",
+      });
+    } finally {
+      setDeleting(false);
     }
   };
 
   return (
     <div className="max-w-3xl space-y-6">
-      <PageHeader
-        title="Settings & Privacy"
-        description="Manage AI consent, data portability, account deletion, and service health."
-      />
+      <PageEnter>
+        <PageHeader
+          title="Settings & Privacy"
+          description="Manage AI consent, data portability, account deletion, and service health."
+        />
+      </PageEnter>
 
       <Card>
         <CardHeader>
@@ -55,7 +92,27 @@ export default function SettingsPage() {
           <CardDescription>Live server-side configuration health</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
-          {services ? (
+          {healthLoading ? (
+            <>
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </>
+          ) : healthError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300 sm:col-span-2"
+            >
+              <span className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {healthError}
+              </span>
+              <Button size="sm" variant="outline" onClick={loadHealth}>
+                Retry
+              </Button>
+            </div>
+          ) : services ? (
             Object.entries(services).map(([k, v]) => {
               const displayValue =
                 typeof v === "object" && v !== null
@@ -71,7 +128,7 @@ export default function SettingsPage() {
               return (
                 <div
                   key={k}
-                  className="flex items-center justify-between rounded-lg border p-3 text-sm"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border p-3 text-sm"
                 >
                   <span className="capitalize">{k}</span>
                   <Badge variant={isOk ? "success" : "outline"}>{displayValue}</Badge>
@@ -79,7 +136,9 @@ export default function SettingsPage() {
               );
             })
           ) : (
-            <p className="text-sm text-muted-foreground">Checking service status...</p>
+            <p className="text-sm text-muted-foreground sm:col-span-2">
+              No service status details available.
+            </p>
           )}
         </CardContent>
       </Card>
@@ -88,8 +147,8 @@ export default function SettingsPage() {
         <CardHeader>
           <CardTitle>AI Provider Health &amp; Privacy Consent</CardTitle>
           <CardDescription>
-            Verify live AI provider connectivity (Gemini default, Groq backup, optional OpenAI)
-            and control whether PII-redacted career data may be sent externally.
+            Verify live Google Gemini API connectivity and control whether PII-redacted career data
+            may be sent externally.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -122,11 +181,54 @@ export default function SettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <Button variant="destructive" disabled={deleting} onClick={handleDeleteAccount}>
-            <Trash2 className="h-4 w-4" /> {deleting ? "Deleting..." : "Delete My Account"}
+          <Button
+            variant="destructive"
+            disabled={deleting}
+            onClick={() => setDeleteDialogOpen(true)}
+          >
+            <Trash2 className="h-4 w-4" /> Delete My Account
           </Button>
         </CardContent>
       </Card>
+
+      <Dialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          if (!deleting) setDeleteDialogOpen(open);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="text-red-600 dark:text-red-400">
+              Delete your ApplyX AI account?
+            </DialogTitle>
+            <DialogDescription>
+              This permanently removes your profile, resumes, applications, cover letters, and
+              interview sessions from ApplyX AI. This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:space-x-0">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleting}
+              onClick={() => setDeleteDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting}
+              aria-busy={deleting}
+              onClick={handleDeleteAccount}
+            >
+              {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              {deleting ? "Deleting..." : "Yes, Delete Permanently"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

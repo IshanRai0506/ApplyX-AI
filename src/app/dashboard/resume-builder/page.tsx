@@ -7,10 +7,20 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { Download, Pencil, PenTool, Save, Trash2 } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { Download, Loader2, Pencil, PenTool, Save, Trash2 } from "lucide-react";
 import type { TailoredResumeContent } from "@/lib/validations/ai";
 
 interface ResumeVersionItem {
@@ -36,6 +46,8 @@ export default function ResumeBuilderPage() {
   const [jobDesc, setJobDesc] = useState("");
   const [loading, setLoading] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deletingVersion, setDeletingVersion] = useState(false);
   const [version, setVersion] = useState<ResumeVersionItem | null>(null);
   const [baseline, setBaseline] = useState<TailoredResumeContent | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
@@ -189,29 +201,41 @@ export default function ResumeBuilderPage() {
     }
   };
 
-  const handleDeleteVersion = async () => {
+  const handleDeleteVersion = () => {
     if (!version) return;
-    if (!window.confirm(`Delete generated version "${version.title}"? Your original resumes remain untouched.`)) {
-      return;
-    }
-    const res = await fetch(`/api/ai/tailor-resume?versionId=${version.id}`, {
-      method: "DELETE",
-    });
-    if (res.ok) {
-      const remaining = versions.filter((v) => v.id !== version.id);
-      setVersions(remaining);
-      setVersion(remaining[0] ?? null);
-      setEditableSummary(remaining[0]?.contentJson?.summary ?? "");
-      toast({ title: "Resume version deleted", variant: "success" });
+    setDeleteDialogOpen(true);
+  };
+
+  const confirmDeleteVersion = async () => {
+    if (!version || deletingVersion) return;
+    setDeletingVersion(true);
+    try {
+      const res = await fetch(`/api/ai/tailor-resume?versionId=${version.id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        const remaining = versions.filter((v) => v.id !== version.id);
+        setVersions(remaining);
+        setVersion(remaining[0] ?? null);
+        setEditableSummary(remaining[0]?.contentJson?.summary ?? "");
+        setDeleteDialogOpen(false);
+        toast({ title: "Resume version deleted", variant: "success" });
+      } else {
+        toast({ title: "Could not delete resume version", variant: "error" });
+      }
+    } finally {
+      setDeletingVersion(false);
     }
   };
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="AI Resume Builder"
         description="Generate factually grounded, job-tailored resumes across templates, compare against your original profile, edit, and export PDF or DOCX."
       />
+      </PageEnter>
 
       <AiConsentBanner />
 
@@ -299,6 +323,14 @@ export default function ResumeBuilderPage() {
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
           {aiNotice}
         </div>
+      )}
+
+      {!version && (
+        <EmptyState
+          icon={<PenTool className="h-5 w-5" />}
+          title="No tailored resume versions yet"
+          description="Select a target job or paste a description above to generate your first factually grounded resume version."
+        />
       )}
 
       {version && (
@@ -486,6 +518,27 @@ export default function ResumeBuilderPage() {
           </div>
         </div>
       )}
+
+      <Dialog open={deleteDialogOpen} onOpenChange={(open) => !open && !deletingVersion && setDeleteDialogOpen(false)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete resume version?</DialogTitle>
+            <DialogDescription>
+              Delete generated version &ldquo;{version?.title}&rdquo;? Your original resumes remain
+              untouched.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:space-x-0">
+            <Button type="button" variant="outline" disabled={deletingVersion} onClick={() => setDeleteDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="destructive" disabled={deletingVersion} onClick={confirmDeleteVersion}>
+              {deletingVersion ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              {deletingVersion ? "Deleting..." : "Delete Version"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -23,11 +23,7 @@ import type { NextRequest } from "next/server";
 const mockEnv = {
   GEMINI_API_KEY: "",
   GEMINI_MODEL: "gemini-3.1-flash-lite-preview",
-  GROQ_API_KEY: "",
-  GROQ_MODEL: "llama-3.3-70b-versatile",
-  OPENAI_API_KEY: "",
-  OPENAI_MODEL: "gpt-4o-mini",
-  AI_PROVIDER: "auto" as "auto" | "gemini" | "groq" | "openai",
+  AI_PROVIDER: "gemini" as const,
   AI_DAILY_REQUEST_LIMIT: 50,
   AI_DAILY_TOKEN_LIMIT: 100000,
 };
@@ -54,12 +50,11 @@ const sampleSchema = z.object({
   greeting: z.string(),
 });
 
-describe("Multi-provider AI abstraction", () => {
+describe("Gemini-only AI client", () => {
   beforeEach(() => {
     mockEnv.GEMINI_API_KEY = "";
-    mockEnv.GROQ_API_KEY = "";
-    mockEnv.OPENAI_API_KEY = "";
-    mockEnv.AI_PROVIDER = "auto";
+    mockEnv.GEMINI_MODEL = "gemini-3.1-flash-lite-preview";
+    mockEnv.AI_PROVIDER = "gemini";
     mockEnv.AI_DAILY_REQUEST_LIMIT = 50;
     mockEnv.AI_DAILY_TOKEN_LIMIT = 100000;
     mockAggregateUsage = { _count: { _all: 0 }, _sum: { totalTokens: 0 } };
@@ -70,8 +65,11 @@ describe("Multi-provider AI abstraction", () => {
     vi.unstubAllGlobals();
   });
 
-  it("throws AiNotConfiguredError when no provider keys are configured", async () => {
-    const { runStructuredAi, AiNotConfiguredError } = await import("@/services/ai/client");
+  it("throws AiNotConfiguredError when GEMINI_API_KEY is missing", async () => {
+    const { runStructuredAi, AiNotConfiguredError, getConfiguredAiProviders } = await import(
+      "@/services/ai/client"
+    );
+    expect(getConfiguredAiProviders()).toEqual([]);
     await expect(
       runStructuredAi({
         userId: "user-1",
@@ -94,7 +92,9 @@ describe("Multi-provider AI abstraction", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const { runStructuredAi } = await import("@/services/ai/client");
+    const { runStructuredAi, getConfiguredAiProviders } = await import("@/services/ai/client");
+    expect(getConfiguredAiProviders()).toEqual(["gemini"]);
+
     const result = await runStructuredAi({
       userId: "user-1",
       service: "test",
@@ -107,84 +107,102 @@ describe("Multi-provider AI abstraction", () => {
     expect(result.data.greeting).toBe("hello gemini");
     expect(result.totalTokens).toBe(15);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("generativelanguage.googleapis.com");
   });
 
-  it("falls back from Gemini 401/429/malformed JSON/timeout to Groq", async () => {
+  it("does not fall back to OpenAI or Groq on Gemini 401, malformed JSON, or timeout", async () => {
     mockEnv.GEMINI_API_KEY = "gemini-fake-test-key-000";
-    mockEnv.GROQ_API_KEY = "groq-fake-test-key-000";
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: false, status: 401 });
+    vi.stubGlobal("fetch", fetchMock);
 
+    const { runStructuredAi, AiNotConfiguredError, AiServiceError } = await import(
+      "@/services/ai/client"
+    );
+
+    // 401 fails fast without retry or external fallback
+    await expect(
+      runStructuredAi({
+        userId: "user-1",
+        service: "test",
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        schema: sampleSchema,
+      })
+    ).rejects.toThrow(AiNotConfiguredError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Malformed JSON fails fast with MALFORMED_RESPONSE
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: "{not valid json" }] } }],
+      }),
+    });
+    await expect(
+      runStructuredAi({
+        userId: "user-1",
+        service: "test",
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        schema: sampleSchema,
+      })
+    ).rejects.toMatchObject({
+      name: AiServiceError.name,
+      category: "MALFORMED_RESPONSE",
+      provider: "gemini",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Timeout retries once against Gemini only, then throws TIMEOUT
+    const abortErr = new Error("The operation was aborted");
+    abortErr.name = "AbortError";
+    fetchMock.mockReset();
+    fetchMock.mockRejectedValueOnce(abortErr).mockRejectedValueOnce(abortErr);
+    await expect(
+      runStructuredAi({
+        userId: "user-1",
+        service: "test",
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        schema: sampleSchema,
+      })
+    ).rejects.toMatchObject({
+      name: AiServiceError.name,
+      category: "TIMEOUT",
+      provider: "gemini",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      expect(String(call[0])).toContain("generativelanguage.googleapis.com");
+    }
+  });
+
+  it("retries alternate Gemini model on 404 MODEL_NOT_FOUND", async () => {
+    mockEnv.GEMINI_API_KEY = "gemini-fake-test-key-000";
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce({ ok: false, status: 401 })
+      .mockResolvedValueOnce({ ok: false, status: 404, text: async () => "not found" })
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
-          choices: [{ message: { content: '{"greeting":"hello groq"}' } }],
-          usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+          candidates: [{ content: { parts: [{ text: '{"greeting":"fallback gemini model"}' }] } }],
+          usageMetadata: { totalTokenCount: 12 },
         }),
       });
     vi.stubGlobal("fetch", fetchMock);
 
     const { runStructuredAi } = await import("@/services/ai/client");
-    const res1 = await runStructuredAi({
+    const result = await runStructuredAi({
       userId: "user-1",
       service: "test",
       systemPrompt: "sys",
       userPrompt: "usr",
       schema: sampleSchema,
     });
-    expect(res1.provider).toBe("groq");
-    expect(res1.data.greeting).toBe("hello groq");
-
-    fetchMock.mockReset();
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          candidates: [{ content: { parts: [{ text: "{not valid json" }] } }],
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          choices: [{ message: { content: '{"greeting":"groq after bad json"}' } }],
-          usage: { total_tokens: 10 },
-        }),
-      });
-
-    const res2 = await runStructuredAi({
-      userId: "user-1",
-      service: "test",
-      systemPrompt: "sys",
-      userPrompt: "usr",
-      schema: sampleSchema,
-    });
-    expect(res2.provider).toBe("groq");
-    expect(res2.data.greeting).toBe("groq after bad json");
-
-    const abortErr = new Error("The operation was aborted");
-    abortErr.name = "AbortError";
-    fetchMock.mockReset();
-    fetchMock
-      .mockRejectedValueOnce(abortErr)
-      .mockRejectedValueOnce(abortErr)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          choices: [{ message: { content: '{"greeting":"groq after timeout"}' } }],
-          usage: { total_tokens: 9 },
-        }),
-      });
-
-    const res3 = await runStructuredAi({
-      userId: "user-1",
-      service: "test",
-      systemPrompt: "sys",
-      userPrompt: "usr",
-      schema: sampleSchema,
-    });
-    expect(res3.provider).toBe("groq");
-    expect(res3.data.greeting).toBe("groq after timeout");
+    expect(result.provider).toBe("gemini");
+    expect(result.data.greeting).toBe("fallback gemini model");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("throws AiServiceError with QUOTA_EXHAUSTED vs RATE_LIMIT classification", async () => {

@@ -8,6 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { PageEnter } from "@/components/motion/page-enter";
+import { StaggerGroup } from "@/components/motion/reveal";
 import { formatDateShort } from "@/lib/utils";
 import {
   ArrowRight,
@@ -228,6 +230,7 @@ export default async function DashboardOverviewPage() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title={`Welcome${profileData?.fullName ? `, ${profileData.fullName}` : ""}`}
         description="Your centralized India-first & worldwide AI job discovery and One-Click Apply workspace."
@@ -251,6 +254,7 @@ export default async function DashboardOverviewPage() {
           </>
         }
       />
+      </PageEnter>
 
       {dbErrorMessage && (
         <div
@@ -262,8 +266,8 @@ export default async function DashboardOverviewPage() {
       )}
 
       {/* Top KPI Strip */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card>
+      <StaggerGroup className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Card data-motion-item className="transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
           <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
             <div>
               <CardDescription>Profile Completion</CardDescription>
@@ -284,7 +288,7 @@ export default async function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-motion-item className="transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
           <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
             <div>
               <CardDescription>Discovered Jobs</CardDescription>
@@ -308,7 +312,7 @@ export default async function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-motion-item className="transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
           <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
             <div>
               <CardDescription>High-Match Roles</CardDescription>
@@ -329,7 +333,7 @@ export default async function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-motion-item className="transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
             <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
             <div>
               <CardDescription>Submitted / Total Apps</CardDescription>
@@ -353,10 +357,10 @@ export default async function DashboardOverviewPage() {
             </Link>
           </CardContent>
         </Card>
-      </div>
+      </StaggerGroup>
 
       {/* Quick Navigation Strip */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 shadow-xs">
         <span className="mr-1 text-xs font-medium text-muted-foreground">Quick access:</span>
         {[
           { href: "/dashboard/profile", label: "Profile" },
@@ -373,8 +377,8 @@ export default async function DashboardOverviewPage() {
       </div>
 
       {/* Main Workspace Grid */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+      <StaggerGroup className="grid gap-6 lg:grid-cols-2">
+        <Card data-motion-item>
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -424,7 +428,7 @@ export default async function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-motion-item>
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -492,7 +496,7 @@ export default async function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-motion-item>
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -545,7 +549,7 @@ export default async function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-motion-item>
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -586,7 +590,7 @@ export default async function DashboardOverviewPage() {
             )}
           </CardContent>
         </Card>
-      </div>
+      </StaggerGroup>
     </div>
   );
 }

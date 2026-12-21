@@ -10,8 +10,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { PageEnter } from "@/components/motion/page-enter";
 import { useToast } from "@/components/ui/toast";
-import { Plus, Save, Trash2 } from "lucide-react";
+import { AlertCircle, Loader2, Plus, Save, Trash2 } from "lucide-react";
 
 interface ProfileRecord {
   fullName: string | null;
@@ -65,6 +66,7 @@ interface ProfileRecord {
 export default function ProfilePage() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [profile, setProfile] = useState<ProfileRecord | null>(null);
 
@@ -99,8 +101,10 @@ export default function ProfilePage() {
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await fetch("/api/profile");
+      if (!res.ok) throw new Error("load failed");
       const data = await res.json();
       if (data.profile) {
         setProfile(data.profile);
@@ -127,6 +131,7 @@ export default function ProfilePage() {
         }
       }
     } catch {
+      setLoadError("Could not load your profile. Please retry.");
       toast({ title: "Failed to load profile", variant: "error" });
     } finally {
       setLoading(false);
@@ -207,6 +212,7 @@ export default function ProfilePage() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="Candidate Profile"
         description="Your verified source of truth for AI resume tailoring, cover letters, and One-Click Apply."
@@ -224,6 +230,22 @@ export default function ProfilePage() {
           </>
         }
       />
+      </PageEnter>
+
+      {loadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-sm text-red-700 dark:text-red-300"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            {loadError}
+          </span>
+          <Button size="sm" variant="outline" onClick={loadProfile}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       <Card>
         <CardHeader>
@@ -286,8 +308,9 @@ export default function ProfilePage() {
               </div>
             </div>
 
-            <Button type="submit" disabled={saving}>
-              <Save className="h-4 w-4" /> {saving ? "Saving..." : "Save Personal Info"}
+            <Button type="submit" disabled={saving} aria-busy={saving}>
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              {saving ? "Saving..." : "Save Personal Info"}
             </Button>
           </form>
         </CardContent>

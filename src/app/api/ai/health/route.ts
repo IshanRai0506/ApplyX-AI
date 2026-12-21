@@ -15,9 +15,7 @@ export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const providerParam = url.searchParams.get("provider");
   const provider =
-    providerParam === "gemini" || providerParam === "groq" || providerParam === "openai"
-      ? (providerParam as AiProvider)
-      : undefined;
+    providerParam === "gemini" ? (providerParam as AiProvider) : undefined;
 
   const [health, integrations] = await Promise.all([
     checkAiProviderHealth(provider),

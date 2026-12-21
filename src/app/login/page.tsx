@@ -7,11 +7,14 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getAuthCallbackUrl } from "@/lib/url";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { AuthShell } from "@/components/auth/auth-shell";
 import { useToast } from "@/components/ui/toast";
 import { sanitizeRedirectPath } from "@/lib/utils";
-import { AlertCircle, Sparkles } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
   missing_auth_code: "Verification link was missing an authorization code. Please sign in or request a new link.",
@@ -133,15 +136,9 @@ function LoginForm() {
   };
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-muted/30 px-4 py-12">
-      <Card className="w-full max-w-md">
+    <AuthShell>
+      <Card className="w-full shadow-lg">
         <CardHeader className="text-center">
-          <Link href="/" className="mx-auto mb-3 flex items-center gap-2 font-semibold">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs">
-              <Sparkles className="h-4 w-4" />
-            </span>
-            <span className="text-lg">ApplyX AI</span>
-          </Link>
           <CardTitle className="text-2xl">Sign in to your account</CardTitle>
           <CardDescription>Access your profile, resumes, and One-Click Apply workspace</CardDescription>
         </CardHeader>
@@ -187,9 +184,8 @@ function LoginForm() {
                   Forgot password?
                 </Link>
               </div>
-              <Input
+              <PasswordInput
                 id="password"
-                type="password"
                 autoComplete="current-password"
                 required
                 value={password}
@@ -235,13 +231,29 @@ function LoginForm() {
           </p>
         </CardContent>
       </Card>
-    </main>
+    </AuthShell>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">Loading...</div>}>
+    <Suspense
+      fallback={
+        <AuthShell>
+          <Card className="w-full shadow-lg">
+            <CardHeader className="space-y-2 text-center">
+              <Skeleton className="mx-auto h-7 w-48" />
+              <Skeleton className="mx-auto h-4 w-64" />
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </CardContent>
+          </Card>
+        </AuthShell>
+      }
+    >
       <LoginForm />
     </Suspense>
   );

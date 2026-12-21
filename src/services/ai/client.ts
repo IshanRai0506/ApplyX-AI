@@ -1,10 +1,9 @@
-import OpenAI from "openai";
 import { z } from "zod";
 import { getEnv, isConfiguredSecret } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { withUserDb } from "@/lib/prisma";
 
-export type AiProvider = "gemini" | "groq" | "openai";
+export type AiProvider = "gemini";
 
 export type AiErrorCategory =
   | "NOT_CONFIGURED"
@@ -23,7 +22,7 @@ export class AiNotConfiguredError extends Error {
   readonly category: AiErrorCategory = "NOT_CONFIGURED";
 
   constructor(
-    message = "No AI provider API key is configured. Set GEMINI_API_KEY (free tier) or GROQ_API_KEY in your environment."
+    message = "Google Gemini API key is not configured. Set GEMINI_API_KEY in your environment."
   ) {
     super(message);
     this.name = "AiNotConfiguredError";
@@ -55,7 +54,7 @@ export class AiQuotaLimitError extends AiServiceError {
 
 export class AiConsentRequiredError extends AiServiceError {
   constructor(
-    message = "Explicit user consent is required before sending resume or profile information to an external AI provider."
+    message = "Explicit user consent is required before sending resume or profile information to Google Gemini."
   ) {
     super(message, "CONSENT_REQUIRED");
     this.name = "AiConsentRequiredError";
@@ -78,21 +77,6 @@ class ProviderHttpError extends Error {
 
 const PROVIDER_TIMEOUT_MS = 30_000;
 const HEALTH_CHECK_TIMEOUT_MS = 12_000;
-
-let openaiClient: OpenAI | null = null;
-let openaiClientKey: string | null = null;
-
-function getOpenAIClient(apiKey: string): OpenAI {
-  if (!openaiClient || openaiClientKey !== apiKey) {
-    openaiClient = new OpenAI({
-      apiKey,
-      timeout: PROVIDER_TIMEOUT_MS,
-      maxRetries: 0,
-    });
-    openaiClientKey = apiKey;
-  }
-  return openaiClient;
-}
 
 export interface RawProviderResponse {
   content: string;
@@ -191,115 +175,12 @@ const geminiAdapter: AiProviderAdapter = {
   },
 };
 
-const groqAdapter: AiProviderAdapter = {
-  id: "groq",
-  isConfigured: () => isConfiguredSecret(getEnv().GROQ_API_KEY),
-  getModel: () => getEnv().GROQ_MODEL || "llama-3.3-70b-versatile",
-  async generateJson({ systemPrompt, userPrompt, temperature, maxTokens = 2500, signal }) {
-    const env = getEnv();
-    const model = this.getModel();
-
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${env.GROQ_API_KEY!}`,
-      },
-      signal,
-      body: JSON.stringify({
-        model,
-        temperature,
-        max_tokens: maxTokens,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-      }),
-    });
-
-    if (!response.ok) {
-      const snippet =
-        typeof response.text === "function"
-          ? (await response.text().catch(() => "")).slice(0, 300)
-          : "";
-      throw new ProviderHttpError("groq", response.status, snippet);
-    }
-
-    const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string | null } }>;
-      usage?: {
-        prompt_tokens?: number;
-        completion_tokens?: number;
-        total_tokens?: number;
-      };
-    };
-
-    const content = payload.choices?.[0]?.message?.content?.trim();
-    if (!content) {
-      throw new AiServiceError("Groq returned an empty response.", "MALFORMED_RESPONSE", "groq");
-    }
-
-    const promptTokens = payload.usage?.prompt_tokens ?? 0;
-    const completionTokens = payload.usage?.completion_tokens ?? 0;
-    const totalTokens = payload.usage?.total_tokens ?? promptTokens + completionTokens;
-
-    return { content, promptTokens, completionTokens, totalTokens };
-  },
-};
-
-const openaiAdapter: AiProviderAdapter = {
-  id: "openai",
-  // Disabled unless explicitly configured with a non-placeholder OPENAI_API_KEY
-  isConfigured: () => isConfiguredSecret(getEnv().OPENAI_API_KEY),
-  getModel: () => getEnv().OPENAI_MODEL || "gpt-4o-mini",
-  async generateJson({ systemPrompt, userPrompt, temperature, maxTokens = 2500 }) {
-    const env = getEnv();
-    const model = this.getModel();
-    const client = getOpenAIClient(env.OPENAI_API_KEY!);
-
-    const response = await client.chat.completions.create({
-      model,
-      temperature,
-      max_tokens: maxTokens,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-    });
-
-    const content = response.choices[0]?.message?.content?.trim();
-    if (!content) {
-      throw new AiServiceError("OpenAI returned an empty response.", "MALFORMED_RESPONSE", "openai");
-    }
-
-    const promptTokens = response.usage?.prompt_tokens ?? 0;
-    const completionTokens = response.usage?.completion_tokens ?? 0;
-    const totalTokens = response.usage?.total_tokens ?? promptTokens + completionTokens;
-
-    return { content, promptTokens, completionTokens, totalTokens };
-  },
-};
-
 const ALL_ADAPTERS: Record<AiProvider, AiProviderAdapter> = {
   gemini: geminiAdapter,
-  groq: groqAdapter,
-  openai: openaiAdapter,
 };
 
 export function getConfiguredAiProviders(): AiProvider[] {
-  const env = getEnv();
-  const defaultOrder: AiProvider[] = ["gemini", "groq", "openai"];
-  const ordered =
-    env.AI_PROVIDER === "auto"
-      ? defaultOrder
-      : [
-          env.AI_PROVIDER,
-          ...defaultOrder.filter((provider) => provider !== env.AI_PROVIDER),
-        ];
-
-  return ordered.filter((provider) => ALL_ADAPTERS[provider].isConfigured());
+  return ALL_ADAPTERS.gemini.isConfigured() ? ["gemini"] : [];
 }
 
 function stripJsonCodeFences(raw: string): string {
@@ -352,21 +233,21 @@ function formatProviderErrorMessage(
 ): string {
   switch (category) {
     case "INVALID_API_KEY":
-      return `AI provider '${provider}' rejected the API key. Verify your server environment configuration.`;
+      return `Google Gemini (${provider}) rejected the API key. Verify GEMINI_API_KEY in your server environment configuration.`;
     case "QUOTA_EXHAUSTED":
-      return `AI provider '${provider}' quota is exhausted. Using backup provider or local fallback.`;
+      return `Google Gemini (${provider}) quota is exhausted. Using local deterministic fallback where available.`;
     case "RATE_LIMIT":
-      return `AI provider '${provider}' rate limit reached (429). Retry shortly.`;
+      return `Google Gemini (${provider}) rate limit reached (429). Retry shortly.`;
     case "MODEL_NOT_FOUND":
-      return `Configured ${provider} model '${model}' is unavailable (404).`;
+      return `Configured Gemini model '${model}' is unavailable (404).`;
     case "TIMEOUT":
-      return `AI provider '${provider}' timed out after ${Math.round(timeoutMs / 1000)}s.`;
+      return `Google Gemini (${provider}) timed out after ${Math.round(timeoutMs / 1000)}s.`;
     case "NETWORK_ERROR":
-      return `Network error while contacting '${provider}'.`;
+      return `Network error while contacting Google Gemini (${provider}).`;
     case "MALFORMED_RESPONSE":
-      return `AI provider '${provider}' returned invalid JSON or schema output.`;
+      return `Google Gemini (${provider}) returned invalid JSON or schema output.`;
     default:
-      return `AI provider '${provider}' failed to complete the request.`;
+      return `Google Gemini (${provider}) failed to complete the request.`;
   }
 }
 
@@ -456,113 +337,98 @@ export async function runStructuredAi<T extends z.ZodTypeAny>(
   const fullSystemPrompt = `${ANTI_INJECTION_PREAMBLE}\n\n${options.systemPrompt}`;
   const temperature = options.temperature ?? 0.2;
 
+  const provider: AiProvider = "gemini";
+  const adapter = ALL_ADAPTERS[provider];
+  const model = adapter.getModel();
+  const startedAt = Date.now();
   let lastError: unknown = null;
-  const primaryProvider = providers[0]!;
-  let lastProvider: AiProvider = primaryProvider;
-  let lastModel = ALL_ADAPTERS[primaryProvider].getModel();
 
-  for (const provider of providers) {
-    const adapter = ALL_ADAPTERS[provider];
-    const model = adapter.getModel();
-    const startedAt = Date.now();
-    lastProvider = provider;
-    lastModel = model;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const controller = new AbortController();
-      const timeoutHandle = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+    try {
+      const raw = await adapter.generateJson({
+        systemPrompt: fullSystemPrompt,
+        userPrompt: options.userPrompt,
+        temperature,
+        signal: controller.signal,
+      });
 
-      try {
-        const raw = await adapter.generateJson({
-          systemPrompt: fullSystemPrompt,
-          userPrompt: options.userPrompt,
-          temperature,
-          signal: controller.signal,
-        });
+      const parsedJson = JSON.parse(stripJsonCodeFences(raw.content));
+      const validated = options.schema.safeParse(parsedJson);
 
-        const parsedJson = JSON.parse(stripJsonCodeFences(raw.content));
-        const validated = options.schema.safeParse(parsedJson);
-
-        if (!validated.success) {
-          throw new AiServiceError(
-            `AI output failed schema validation: ${
-              validated.error.issues[0]?.message ?? "Invalid format"
-            }`,
-            "MALFORMED_RESPONSE",
-            provider
-          );
-        }
-
-        await recordAiUsage({
-          userId: options.userId,
-          service: options.service,
-          model: `${provider}:${model}`,
-          promptTokens: raw.promptTokens,
-          completionTokens: raw.completionTokens,
-          totalTokens: raw.totalTokens,
-          latencyMs: Date.now() - startedAt,
-          status: "SUCCESS",
-        });
-
-        return {
-          data: validated.data,
-          model,
-          totalTokens: raw.totalTokens,
-          provider,
-        };
-      } catch (err) {
-        lastError = err;
-        const category = classifyProviderError(err);
-        if (
-          category === "INVALID_API_KEY" ||
-          category === "MODEL_NOT_FOUND" ||
-          category === "MALFORMED_RESPONSE"
-        ) {
-          break;
-        }
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 400));
-        }
-      } finally {
-        clearTimeout(timeoutHandle);
+      if (!validated.success) {
+        throw new AiServiceError(
+          `AI output failed schema validation: ${
+            validated.error.issues[0]?.message ?? "Invalid format"
+          }`,
+          "MALFORMED_RESPONSE",
+          provider
+        );
       }
+
+      await recordAiUsage({
+        userId: options.userId,
+        service: options.service,
+        model: `${provider}:${model}`,
+        promptTokens: raw.promptTokens,
+        completionTokens: raw.completionTokens,
+        totalTokens: raw.totalTokens,
+        latencyMs: Date.now() - startedAt,
+        status: "SUCCESS",
+      });
+
+      return {
+        data: validated.data,
+        model,
+        totalTokens: raw.totalTokens,
+        provider,
+      };
+    } catch (err) {
+      lastError = err;
+      const category = classifyProviderError(err);
+      if (
+        category === "INVALID_API_KEY" ||
+        category === "MODEL_NOT_FOUND" ||
+        category === "MALFORMED_RESPONSE"
+      ) {
+        break;
+      }
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    } finally {
+      clearTimeout(timeoutHandle);
     }
-
-    const category = classifyProviderError(lastError);
-    await recordAiUsage({
-      userId: options.userId,
-      service: options.service,
-      model: `${provider}:${model}`,
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      latencyMs: Date.now() - startedAt,
-      status: "ERROR",
-      errorCode: category,
-    });
-
-    logger.warn("AI provider attempt failed, checking next fallback", {
-      service: options.service,
-      provider,
-      model,
-      errorCode: category,
-    });
   }
 
   const finalCategory = classifyProviderError(lastError);
-  const message = formatProviderErrorMessage(lastProvider, lastModel, finalCategory);
-
-  logger.error("All configured AI providers failed", {
+  await recordAiUsage({
+    userId: options.userId,
     service: options.service,
-    lastProvider,
-    lastModel,
+    model: `${provider}:${model}`,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    latencyMs: Date.now() - startedAt,
+    status: "ERROR",
+    errorCode: finalCategory,
+  });
+
+  const message = formatProviderErrorMessage(provider, model, finalCategory);
+
+  logger.error("Gemini AI request failed", {
+    service: options.service,
+    provider,
+    model,
     errorCode: finalCategory,
   });
 
   if (finalCategory === "INVALID_API_KEY") {
     throw new AiNotConfiguredError(message);
   }
-  throw new AiServiceError(message, finalCategory, lastProvider);
+  throw new AiServiceError(message, finalCategory, provider);
 }
 
 export interface AiProviderHealthResult {
@@ -585,13 +451,11 @@ export async function checkAiProviderHealth(
   if (candidates.length === 0) {
     return {
       ok: false,
-      provider: targetProvider ?? null,
+      provider: targetProvider ?? "gemini",
       model: null,
       latencyMs: 0,
       errorCategory: "NOT_CONFIGURED",
-      error: targetProvider
-        ? `Provider '${targetProvider}' is not configured.`
-        : "No AI provider API key is configured.",
+      error: "Google Gemini API key is not configured.",
     };
   }
 

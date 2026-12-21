@@ -8,10 +8,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { MessageSquareText, Send } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { Loader2, MessageSquareText, Send } from "lucide-react";
 
 interface InterviewQuestionItem {
   id: string;
@@ -36,6 +39,7 @@ interface InterviewSessionItem {
 export default function InterviewsPage() {
   const { toast } = useToast();
   const [sessions, setSessions] = useState<InterviewSessionItem[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(true);
   const [roleTitle, setRoleTitle] = useState("");
   const [company, setCompany] = useState("");
   const [interviewType, setInterviewType] = useState("MIXED");
@@ -50,10 +54,15 @@ export default function InterviewsPage() {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
 
   const loadSessions = async () => {
-    const res = await fetch("/api/interviews");
-    if (res.ok) {
-      const data = await res.json();
-      setSessions(data.sessions ?? []);
+    setLoadingSessions(true);
+    try {
+      const res = await fetch("/api/interviews");
+      if (res.ok) {
+        const data = await res.json();
+        setSessions(data.sessions ?? []);
+      }
+    } finally {
+      setLoadingSessions(false);
     }
   };
 
@@ -132,18 +141,20 @@ export default function InterviewsPage() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="Interview Preparation"
         description="Practice role-specific technical, behavioral, HR, and project questions with AI-generated sample frameworks and answer feedback."
       />
+      </PageEnter>
 
       {fallbackNotice && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
           {fallbackNotice}
         </div>
       )}
       {consentRequired && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200">
           <span>
             Accept <strong>External AI Processing Consent</strong> to send PII-redacted career
             details to Google Gemini, or generate locally without external AI.
@@ -219,15 +230,24 @@ export default function InterviewsPage() {
               value={jobDescription}
               onChange={(e) => setJobDescription(e.target.value)}
             />
-            <Button type="submit" disabled={creating}>
-              <MessageSquareText className="h-4 w-4" />
+            <Button type="submit" disabled={creating} aria-busy={creating}>
+              {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquareText className="h-4 w-4" />}
               {creating ? "Generating Questions..." : "Generate Mock Interview"}
             </Button>
           </form>
         </CardContent>
       </Card>
 
-      {sessions.map((session) => (
+      {loadingSessions ? (
+        <Skeleton className="h-48 w-full" />
+      ) : sessions.length === 0 ? (
+        <EmptyState
+          icon={<MessageSquareText className="h-5 w-5" />}
+          title="No interview prep sessions yet"
+          description="Enter a target role above to generate role-specific mock questions and answer frameworks."
+        />
+      ) : (
+        sessions.map((session) => (
         <Card key={session.id}>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -287,7 +307,8 @@ export default function InterviewsPage() {
             ))}
           </CardContent>
         </Card>
-      ))}
+        ))
+      )}
     </div>
   );
 }

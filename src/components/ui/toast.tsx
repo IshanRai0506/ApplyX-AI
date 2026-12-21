@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -21,22 +21,50 @@ const ToastContext = createContext<ToastContextValue>({
   toast: () => {},
 });
 
+const TOAST_AUTO_DISMISS_MS = 4500;
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const dismiss = useCallback((id: string) => {
+    const timer = timersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
 
   const toast = useCallback(
     (item: Omit<ToastItem, "id">) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-3), { ...item, id }]);
-      setTimeout(() => {
-        dismiss(id);
-      }, 4500);
+      setToasts((prev) => {
+        const dropped = prev.length >= 4 ? prev.slice(0, prev.length - 3) : [];
+        for (const old of dropped) {
+          const oldTimer = timersRef.current.get(old.id);
+          if (oldTimer) {
+            clearTimeout(oldTimer);
+            timersRef.current.delete(old.id);
+          }
+        }
+        return [...prev.slice(-3), { ...item, id }];
+      });
+      const timer = setTimeout(() => {
+        timersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, TOAST_AUTO_DISMISS_MS);
+      timersRef.current.set(id, timer);
     },
-    [dismiss]
+    []
   );
 
   return (
@@ -44,15 +72,15 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        aria-atomic="true"
-        className="fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2"
+        aria-atomic="false"
+        className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 sm:inset-x-auto sm:right-4 sm:w-full sm:max-w-sm"
       >
         {toasts.map((t) => (
           <div
             key={t.id}
-            role="status"
+            role={t.variant === "error" ? "alert" : "status"}
             className={cn(
-              "flex items-start gap-3 rounded-xl border bg-card p-4 shadow-lg",
+              "applyx-toast-in pointer-events-auto flex items-start gap-3 rounded-xl border border-border bg-card p-4 shadow-lg",
               t.variant === "error" && "border-red-500/40",
               t.variant === "success" && "border-emerald-500/40"
             )}
@@ -64,7 +92,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             ) : (
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
             )}
-            <div className="flex-1 text-sm">
+            <div className="min-w-0 flex-1 text-sm">
               <p className="font-medium text-foreground">{t.title}</p>
               {t.description && (
                 <p className="mt-0.5 text-xs text-muted-foreground">{t.description}</p>
@@ -74,7 +102,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => dismiss(t.id)}
               aria-label="Dismiss notification"
-              className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+              className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="h-3.5 w-3.5" />
             </button>
