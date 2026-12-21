@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { Download, Trash2 } from "lucide-react";
 
 export default function SettingsPage() {
@@ -43,12 +44,10 @@ export default function SettingsPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Settings &amp; Privacy</h1>
-        <p className="text-sm text-muted-foreground">
-          Manage your data portability, account deletion, and service status.
-        </p>
-      </div>
+      <PageHeader
+        title="Settings & Privacy"
+        description="Manage AI consent, data portability, account deletion, and service health."
+      />
 
       <Card>
         <CardHeader>

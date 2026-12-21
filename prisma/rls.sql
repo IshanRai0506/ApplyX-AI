@@ -114,6 +114,19 @@ CREATE POLICY discovery_runs_select_all ON public.discovery_runs
   FOR SELECT
   USING (public.current_app_user_id() IS NOT NULL);
 
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+  ON TABLE public.discovery_runs
+  FROM PUBLIC, anon, authenticated;
+
+-- Discovery locks: server-only singleton coordination table (no client policies or grants).
+-- Default privileges above grant DML on new public tables to `authenticated`, so explicit REVOKE is mandatory.
+-- DEPLOYMENT PREREQUISITE: Do not assume the server DB role bypasses RLS. Before applying this SQL
+-- or deploying atomic lock code, verify with a read-only query:
+--   SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
+ALTER TABLE public.discovery_locks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.discovery_locks FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.discovery_locks FROM PUBLIC, anon, authenticated, service_role;
+
 -- Storage Bucket Setup (Private 'resumes' bucket)
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES (

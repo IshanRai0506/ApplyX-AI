@@ -1,0 +1,64 @@
+name: applyx-lock-test
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: applyx_lock_test_postgres
+    restart: "no"
+    environment:
+      POSTGRES_DB: applyx_lock_test
+      POSTGRES_USER: applyx_test
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:?Set TEST_DB_PASSWORD for the isolated local test stack}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - applyx_lock_test_pgdata:/var/lib/postgresql/data
+      - ./init/00-auth-stub.sql:/docker-entrypoint-initdb.d/00-auth-stub.sql:ro
+    networks:
+      - applyx_lock_test_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U applyx_test -d applyx_lock_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p3
+    container_name: applyx_lock_test_pgbouncer
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: applyx_test
+      DB_PASSWORD: ${TEST_DB_PASSWORD:?Set TEST_DB_PASSWORD for the isolated local test stack}
+      DB_NAME: applyx_lock_test
+      LISTEN_PORT: "5432"
+      POOL_MODE: transaction
+      AUTH_TYPE: scram-sha-256
+      MAX_CLIENT_CONN: "100"
+      DEFAULT_POOL_SIZE: "15"
+      ADMIN_USERS: applyx_test
+    ports:
+      - "127.0.0.1:65439:5432"
+    networks:
+      - applyx_lock_test_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U applyx_test -d applyx_lock_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  applyx_lock_test_pgdata:
+    name: applyx_lock_test_pgdata
+
+networks:
+  applyx_lock_test_net:
+    name: applyx_lock_test_net
+    driver: bridge

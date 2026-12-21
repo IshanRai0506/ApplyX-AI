@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -15,12 +16,29 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { useToast } from "@/components/ui/toast";
 import {
   INDIA_CITIES,
   JOB_CATEGORIES,
   SUPPORTED_COUNTRIES,
+  type ExperienceBucket,
+  type RemoteScope,
 } from "@/lib/jobs/location-and-category";
+import {
+  areJobsFilterStatesEqual,
+  buildJobsApiParams,
+  parseJobsFilterParams,
+  REMOTE_SCOPE_OPTIONS,
+  serializeJobsFilterParams,
+  type JobsEmploymentType,
+  type JobsFilterState,
+  type JobsFreshness,
+  type JobsSort,
+  type JobsWorkMode,
+} from "@/lib/jobs/filter-params";
 import { formatDateShort, isSafeHttpUrl } from "@/lib/utils";
 import {
   Bookmark,
@@ -49,7 +67,7 @@ interface JobItem {
   postedAt?: string | null;
   lastVerifiedAt?: string | null;
   ageCategory?: "RECENT_7D" | "RECENT_14D" | "OLDER" | "UNKNOWN";
-  remoteScope?: "WORLDWIDE" | "INDIA_REMOTE" | "COUNTRY_RESTRICTED" | "ONSITE_OR_HYBRID";
+  remoteScope?: "WORLDWIDE" | "INDIA_REMOTE" | "COUNTRY_RESTRICTED" | "REMOTE_UNKNOWN" | "ONSITE_OR_HYBRID";
   category?: string;
   skills: string[];
   isSaved: boolean;
@@ -60,6 +78,7 @@ function formatRemoteScopeLabel(scope?: JobItem["remoteScope"]): string | null {
   if (scope === "WORLDWIDE") return "Remote Worldwide";
   if (scope === "INDIA_REMOTE") return "Remote (India)";
   if (scope === "COUNTRY_RESTRICTED") return "Remote (Country Restricted)";
+  if (scope === "REMOTE_UNKNOWN") return "Remote (Eligibility Unspecified)";
   return null;
 }
 
@@ -83,33 +102,118 @@ interface DiscoveryStatus {
     newJobs: number;
     matchesCreated: number;
     finishedAt: string | null;
-    sourceStatuses: Record<string, { status: string; count: number; error?: string }> | null;
   } | null;
   nextScheduledRun: string;
   publicJobsCount: number;
 }
 
 export default function JobsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-16 w-full" />
+          <div className="grid gap-4 md:grid-cols-2">
+            <Skeleton className="h-44 w-full" />
+            <Skeleton className="h-44 w-full" />
+          </div>
+        </div>
+      }
+    >
+      <JobsPageContent />
+    </Suspense>
+  );
+}
+
+function JobsPageContent() {
   const { toast } = useToast();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const searchParamsKey = searchParams.toString();
+
   const [jobs, setJobs] = useState<JobItem[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(true);
   const [discovery, setDiscovery] = useState<DiscoveryStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const [q, setQ] = useState("");
-  const [country, setCountry] = useState("");
-  const [city, setCity] = useState("");
-  const [category, setCategory] = useState("");
-  const [experienceBucket, setExperienceBucket] = useState("");
-  const [workMode, setWorkMode] = useState("");
-  const [employmentType, setEmploymentType] = useState("");
-  const [freshness, setFreshness] = useState("all");
-  const [techOnly, setTechOnly] = useState(true);
-  const [sort, setSort] = useState("best_match");
-  const [page, setPage] = useState(1);
+  const [filters, setFilters] = useState<JobsFilterState>(() =>
+    parseJobsFilterParams(searchParams)
+  );
+  const {
+    q,
+    country,
+    city,
+    category,
+    experienceBucket,
+    remoteScope,
+    workMode,
+    employmentType,
+    freshness,
+    techOnly,
+    savedOnly,
+    sort,
+    page,
+  } = filters;
+
+  const [totalJobs, setTotalJobs] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [isCandidateWindowLimited, setIsCandidateWindowLimited] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const discoveryAbortRef = useRef<AbortController | null>(null);
+  const jobsAbortRef = useRef<AbortController | null>(null);
+  const jobsRequestSeqRef = useRef(0);
+  const filtersRef = useRef<JobsFilterState>(filters);
+  const lastPushedQueryRef = useRef<string | null>(null);
+  const skipNextUrlSyncRef = useRef(false);
+
+  useEffect(() => {
+    filtersRef.current = filters;
+  }, [filters]);
+
+  const updateFilters = useCallback(
+    (patch: Partial<JobsFilterState>, resetPage = true) => {
+      setFilters((prev) => ({
+        ...prev,
+        ...patch,
+        page: resetPage ? 1 : patch.page ?? prev.page,
+      }));
+    },
+    []
+  );
+
+  // Browser back/forward or external deep link -> React filter state
+  useEffect(() => {
+    if (lastPushedQueryRef.current === searchParamsKey) {
+      return;
+    }
+    const parsed = parseJobsFilterParams(new URLSearchParams(searchParamsKey));
+    lastPushedQueryRef.current = searchParamsKey;
+    if (!areJobsFilterStatesEqual(parsed, filtersRef.current)) {
+      skipNextUrlSyncRef.current = true;
+      setFilters(parsed);
+    }
+  }, [searchParamsKey]);
+
+  // React filter state -> URL (omitting defaults and preserving unrelated params)
+  useEffect(() => {
+    if (skipNextUrlSyncRef.current) {
+      skipNextUrlSyncRef.current = false;
+      return;
+    }
+    const nextParams = serializeJobsFilterParams(
+      filters,
+      new URLSearchParams(searchParamsKey)
+    );
+    const nextKey = nextParams.toString();
+    if (nextKey !== searchParamsKey) {
+      lastPushedQueryRef.current = nextKey;
+      router.replace(nextKey ? `${pathname}?${nextKey}` : pathname, {
+        scroll: false,
+      });
+    }
+  }, [filters, pathname, router, searchParamsKey]);
 
   const [newTitle, setNewTitle] = useState("");
   const [newCompany, setNewCompany] = useState("");
@@ -119,39 +223,61 @@ export default function JobsPage() {
   const [newDesc, setNewDesc] = useState("");
 
   const loadJobs = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (q.trim()) params.set("q", q.trim());
-    if (country) params.set("country", country);
-    if (city) params.set("city", city);
-    if (category) params.set("category", category);
-    if (experienceBucket) params.set("experienceBucket", experienceBucket);
-    if (workMode) params.set("workMode", workMode);
-    if (employmentType) params.set("employmentType", employmentType);
-    if (freshness && freshness !== "all") params.set("freshness", freshness);
-    if (techOnly) params.set("techOnly", "true");
-    if (sort) params.set("sort", sort);
-    params.set("page", String(page));
-    params.set("limit", "24");
+    jobsAbortRef.current?.abort();
+    const controller = new AbortController();
+    jobsAbortRef.current = controller;
+    const reqSeq = ++jobsRequestSeqRef.current;
 
-    const [jobsRes, statusRes] = await Promise.all([
-      fetch(`/api/jobs?${params.toString()}`),
-      fetch("/api/discovery/status"),
-    ]);
+    setLoadingJobs(true);
+    try {
+      const params = buildJobsApiParams(filters);
 
-    if (jobsRes.ok) {
-      const data = await jobsRes.json();
-      setJobs(data.jobs ?? []);
-      setTotalPages(data.pagination?.totalPages ?? 1);
+      const [jobsRes, statusRes] = await Promise.all([
+        fetch(`/api/jobs?${params.toString()}`, { signal: controller.signal }),
+        fetch("/api/discovery/status", { signal: controller.signal }),
+      ]);
+
+      if (controller.signal.aborted || reqSeq !== jobsRequestSeqRef.current) {
+        return;
+      }
+
+      if (jobsRes.ok) {
+        const data = await jobsRes.json();
+        if (controller.signal.aborted || reqSeq !== jobsRequestSeqRef.current) return;
+        const rawJobs: JobItem[] = data.jobs ?? [];
+        setJobs(filters.savedOnly ? rawJobs.filter((j) => j.isSaved) : rawJobs);
+        setTotalJobs(data.pagination?.total ?? rawJobs.length);
+        setTotalPages(data.pagination?.totalPages ?? 1);
+        setIsCandidateWindowLimited(Boolean(data.pagination?.isCandidateWindowLimited));
+      }
+      if (statusRes.ok) {
+        const sData = await statusRes.json();
+        if (controller.signal.aborted || reqSeq !== jobsRequestSeqRef.current) return;
+        setDiscovery(sData);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
+    } finally {
+      if (reqSeq === jobsRequestSeqRef.current) {
+        setLoadingJobs(false);
+      }
+      if (jobsAbortRef.current === controller) {
+        jobsAbortRef.current = null;
+      }
     }
-    if (statusRes.ok) {
-      const sData = await statusRes.json();
-      setDiscovery(sData);
-    }
-  }, [q, country, city, category, experienceBucket, workMode, employmentType, freshness, techOnly, sort, page]);
+  }, [filters]);
 
   useEffect(() => {
     loadJobs();
   }, [loadJobs]);
+
+  useEffect(() => {
+    return () => {
+      jobsAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleRefreshDiscovery = async () => {
     discoveryAbortRef.current?.abort();
@@ -261,28 +387,30 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Worldwide Job Discovery</h1>
-          <p className="text-sm text-muted-foreground">
-            Automated daily discovery from permitted global sources plus manual job import.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={refreshing} onClick={handleRefreshDiscovery}>
-            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-            {refreshing ? "Discovering..." : "Refresh Worldwide Jobs"}
-          </Button>
-          {refreshing && (
-            <Button variant="ghost" onClick={handleCancelDiscovery}>
-              Cancel
+      <PageHeader
+        title={savedOnly ? "Saved Jobs" : "Worldwide Job Discovery"}
+        description={
+          savedOnly
+            ? "Bookmarked opportunities ready for matching, tailoring, and One-Click Apply."
+            : "India-first & worldwide discovery from permitted job boards plus manual job import."
+        }
+        actions={
+          <>
+            <Button variant="outline" size="sm" disabled={refreshing} onClick={handleRefreshDiscovery}>
+              <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? "Discovering..." : "Refresh Jobs"}
             </Button>
-          )}
-          <Button onClick={() => setShowAdd((p) => !p)}>
-            <Plus className="h-4 w-4" /> Add / Import Job
-          </Button>
-        </div>
-      </div>
+            {refreshing && (
+              <Button variant="ghost" size="sm" onClick={handleCancelDiscovery}>
+                Cancel
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setShowAdd((p) => !p)}>
+              <Plus className="h-4 w-4" /> Add / Import Job
+            </Button>
+          </>
+        }
+      />
 
       {/* Discovery Status Banner */}
       {discovery && (
@@ -308,16 +436,6 @@ export default function JobsPage() {
               )}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {discovery.latestRun?.sourceStatuses &&
-                Object.entries(discovery.latestRun.sourceStatuses).map(([src, st]) => (
-                  <Badge
-                    key={src}
-                    variant={st.status === "OK" ? "success" : "warning"}
-                    title={st.error ?? undefined}
-                  >
-                    {src}: {st.status === "OK" ? st.count : `Error (${st.error ?? "failed"})`}
-                  </Badge>
-                ))}
               {discovery.latestRun &&
                 (discovery.latestRun.status === "FAILED" ||
                   discovery.latestRun.status === "PARTIAL") && (
@@ -393,17 +511,16 @@ export default function JobsPage() {
             <Input
               placeholder="Search title, company, or 'Role at Company'..."
               value={q}
-              onChange={(e) => {
-                setPage(1);
-                setQ(e.target.value);
-              }}
+              onChange={(e) => updateFilters({ q: e.target.value })}
             />
             <Select
               value={country}
               onChange={(e) => {
-                setPage(1);
-                setCountry(e.target.value);
-                if (e.target.value !== "India" && e.target.value !== "") setCity("");
+                const nextCountry = e.target.value;
+                updateFilters({
+                  country: nextCountry,
+                  ...(nextCountry !== "India" && nextCountry !== "" ? { city: "" } : {}),
+                });
               }}
               options={[
                 { value: "", label: "Market: All (India-First)" },
@@ -412,10 +529,7 @@ export default function JobsPage() {
             />
             <Select
               value={city}
-              onChange={(e) => {
-                setPage(1);
-                setCity(e.target.value);
-              }}
+              onChange={(e) => updateFilters({ city: e.target.value })}
               options={[
                 { value: "", label: "City: All Indian Hubs & Global" },
                 ...INDIA_CITIES.map((c) => ({ value: c, label: c })),
@@ -423,10 +537,7 @@ export default function JobsPage() {
             />
             <Select
               value={category}
-              onChange={(e) => {
-                setPage(1);
-                setCategory(e.target.value);
-              }}
+              onChange={(e) => updateFilters({ category: e.target.value })}
               options={[
                 { value: "", label: "All Categories" },
                 ...JOB_CATEGORIES.map((c) => ({ value: c.id, label: c.label })),
@@ -434,10 +545,11 @@ export default function JobsPage() {
             />
             <Select
               value={experienceBucket}
-              onChange={(e) => {
-                setPage(1);
-                setExperienceBucket(e.target.value);
-              }}
+              onChange={(e) =>
+                updateFilters({
+                  experienceBucket: e.target.value as "" | ExperienceBucket,
+                })
+              }
               options={[
                 { value: "", label: "All Experience Levels" },
                 { value: "INTERNSHIP", label: "Internship" },
@@ -450,13 +562,25 @@ export default function JobsPage() {
               ]}
             />
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Select
+              aria-label="Remote scope"
+              value={remoteScope}
+              onChange={(e) =>
+                updateFilters({
+                  remoteScope: e.target.value as "" | RemoteScope,
+                })
+              }
+              options={[
+                { value: "", label: "All Remote Scopes" },
+                ...REMOTE_SCOPE_OPTIONS,
+              ]}
+            />
             <Select
               value={workMode}
-              onChange={(e) => {
-                setPage(1);
-                setWorkMode(e.target.value);
-              }}
+              onChange={(e) =>
+                updateFilters({ workMode: e.target.value as "" | JobsWorkMode })
+              }
               options={[
                 { value: "", label: "All Work Modes" },
                 { value: "REMOTE", label: "Remote" },
@@ -466,10 +590,11 @@ export default function JobsPage() {
             />
             <Select
               value={employmentType}
-              onChange={(e) => {
-                setPage(1);
-                setEmploymentType(e.target.value);
-              }}
+              onChange={(e) =>
+                updateFilters({
+                  employmentType: e.target.value as "" | JobsEmploymentType,
+                })
+              }
               options={[
                 { value: "", label: "All Employment Types" },
                 { value: "FULL_TIME", label: "Full-Time" },
@@ -481,10 +606,9 @@ export default function JobsPage() {
             />
             <Select
               value={freshness}
-              onChange={(e) => {
-                setPage(1);
-                setFreshness(e.target.value);
-              }}
+              onChange={(e) =>
+                updateFilters({ freshness: e.target.value as JobsFreshness })
+              }
               options={[
                 { value: "all", label: "Posted: Any Time" },
                 { value: "24h", label: "Last 24 Hours" },
@@ -496,7 +620,7 @@ export default function JobsPage() {
             />
             <Select
               value={sort}
-              onChange={(e) => setSort(e.target.value)}
+              onChange={(e) => updateFilters({ sort: e.target.value as JobsSort })}
               options={[
                 { value: "best_match", label: "Sort: Best Match & Recency" },
                 { value: "newest", label: "Sort: Latest Jobs" },
@@ -505,17 +629,22 @@ export default function JobsPage() {
                 { value: "closing_soon", label: "Sort: Closing Soon" },
               ]}
             />
-            <label className="flex items-center gap-2 rounded-md border border-border px-3 text-xs text-muted-foreground">
+            <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs text-muted-foreground cursor-pointer">
               <input
                 type="checkbox"
                 checked={techOnly}
-                onChange={(e) => {
-                  setPage(1);
-                  setTechOnly(e.target.checked);
-                }}
+                onChange={(e) => updateFilters({ techOnly: e.target.checked })}
               />
               <span>Tech-focused feed</span>
             </label>
+            <Button
+              type="button"
+              variant={savedOnly ? "secondary" : "outline"}
+              onClick={() => updateFilters({ savedOnly: !savedOnly })}
+            >
+              <Bookmark className={`h-4 w-4 ${savedOnly ? "fill-current" : ""}`} />
+              {savedOnly ? "Saved Only" : "All Jobs"}
+            </Button>
             <Button onClick={loadJobs}>
               <Search className="h-4 w-4" /> Filter Jobs
             </Button>
@@ -524,16 +653,56 @@ export default function JobsPage() {
       </Card>
 
       <div className="grid gap-4 md:grid-cols-2">
-        {jobs.length === 0 ? (
-          <Card className="md:col-span-2">
-            <CardContent className="py-12 text-center text-sm text-muted-foreground">
-              No jobs found yet. Click &ldquo;Refresh Worldwide Jobs&rdquo; above to fetch real
-              global listings, or add a job manually.
-            </CardContent>
-          </Card>
+        {loadingJobs ? (
+          Array.from({ length: 4 }).map((_, idx) => (
+            <Card key={`skeleton-${idx}`}>
+              <CardHeader className="space-y-2">
+                <Skeleton className="h-5 w-2/3" />
+                <Skeleton className="h-3.5 w-1/2" />
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <Skeleton className="h-10 w-full" />
+                <div className="flex gap-2">
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                </div>
+              </CardContent>
+            </Card>
+          ))
+        ) : jobs.length === 0 ? (
+          <div className="md:col-span-2">
+            <EmptyState
+              icon={<Globe className="h-5 w-5" />}
+              title={savedOnly ? "No saved jobs match your filters" : "No jobs found"}
+              description={
+                savedOnly
+                  ? "Bookmark jobs from Worldwide Job Discovery to build your shortlist."
+                  : "Try broadening your filters, refreshing worldwide discovery, or adding a job manually."
+              }
+              action={
+                <>
+                  {savedOnly && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => updateFilters({ savedOnly: false })}
+                    >
+                      Show All Jobs
+                    </Button>
+                  )}
+                  <Button size="sm" variant="outline" onClick={handleRefreshDiscovery}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Refresh Jobs
+                  </Button>
+                  <Button size="sm" onClick={() => setShowAdd(true)}>
+                    <Plus className="h-3.5 w-3.5" /> Add Job
+                  </Button>
+                </>
+              }
+            />
+          </div>
         ) : (
           jobs.map((job) => (
-            <Card key={job.id}>
+            <Card key={job.id} className="transition-colors hover:border-primary/40">
               <CardHeader>
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -546,8 +715,9 @@ export default function JobsPage() {
                     </button>
                     <CardDescription>
                       {job.company}
-                      {job.location ? ` • ${job.location}` : ""} • {job.employmentType} •{" "}
-                      {job.source} •{" "}
+                      {job.location ? ` • ${job.location}` : ""} • {job.employmentType}
+                      {job.experienceLevel ? ` • ${job.experienceLevel}` : ""}
+                      {job.salaryRange ? ` • ${job.salaryRange}` : ""} • {job.source} •{" "}
                       {job.postedAt ? `Posted ${formatDateShort(job.postedAt)}` : "Date unknown"}
                       {job.lastVerifiedAt
                         ? ` • Verified ${formatDateShort(job.lastVerifiedAt)}`
@@ -621,29 +791,37 @@ export default function JobsPage() {
         )}
       </div>
 
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+      {!loadingJobs && (totalJobs > 0 || totalPages > 1) && (
+        <div className="flex flex-col gap-2 pt-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <span>
-            Page {page} of {totalPages}
+            Showing {totalJobs} {totalJobs === 1 ? "job" : "jobs"}
+            {totalPages > 1 ? ` • Page ${page} of ${totalPages}` : ""}
+            {isCandidateWindowLimited
+              ? " • Results evaluated within a maximum 150-job candidate window."
+              : ""}
           </span>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-            >
-              Previous
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            >
-              Next
-            </Button>
-          </div>
+          {totalPages > 1 && (
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() => updateFilters({ page: Math.max(1, page - 1) }, false)}
+              >
+                Previous
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page >= totalPages}
+                onClick={() =>
+                  updateFilters({ page: Math.min(totalPages, page + 1) }, false)
+                }
+              >
+                Next
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

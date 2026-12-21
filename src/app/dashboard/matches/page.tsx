@@ -9,6 +9,7 @@ import { Progress } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { RefreshCw, Sparkles, Target, Zap } from "lucide-react";
 
 interface CareerInsights {
@@ -135,13 +136,10 @@ export default function MatchesPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Intelligent Job Matching &amp; AI Insights</h1>
-        <p className="text-sm text-muted-foreground">
-          Weighted compatibility scoring, Gemini AI match explanations, skill-gap analysis, and
-          personalized job recommendations.
-        </p>
-      </div>
+      <PageHeader
+        title="Career Insights & Job Matching"
+        description="Weighted compatibility scoring, Gemini AI match explanations, skill-gap analysis, and personalized job recommendations."
+      />
 
       <AiConsentBanner />
 

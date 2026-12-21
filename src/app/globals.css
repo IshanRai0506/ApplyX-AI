@@ -31,6 +31,7 @@
   --foreground: #0f172a;
   --card: #ffffff;
   --card-foreground: #0f172a;
+  --surface-subtle: #f1f5f9;
   --popover: #ffffff;
   --popover-foreground: #0f172a;
   --primary: #4f46e5;
@@ -54,6 +55,7 @@
   --foreground: #f1f5f9;
   --card: #0f1624;
   --card-foreground: #f1f5f9;
+  --surface-subtle: #162033;
   --popover: #0f1624;
   --popover-foreground: #f1f5f9;
   --primary: #6366f1;

@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { MessageSquareText, Send } from "lucide-react";
 
 interface InterviewQuestionItem {
@@ -131,13 +132,10 @@ export default function InterviewsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Interview Preparation</h1>
-        <p className="text-sm text-muted-foreground">
-          Practice role-specific technical, behavioral, HR, and project questions with AI-generated
-          sample frameworks and answer feedback.
-        </p>
-      </div>
+      <PageHeader
+        title="Interview Preparation"
+        description="Practice role-specific technical, behavioral, HR, and project questions with AI-generated sample frameworks and answer feedback."
+      />
 
       {fallbackNotice && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">

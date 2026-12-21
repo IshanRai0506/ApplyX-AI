@@ -62,7 +62,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   outputFileTracingRoot: path.join(__dirname),
-  serverExternalPackages: ["pdf-parse", "mammoth"],
+  serverExternalPackages: ["unpdf", "mammoth"],
   images: {
     remotePatterns: [
       {

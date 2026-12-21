@@ -79,3 +79,23 @@ export const confirmSubmissionSchema = z.object({
   externalRefId: z.string().trim().max(120).optional().nullable(),
   notes: z.string().trim().max(1000).optional(),
 });
+
+export const applicationNoteSchema = z.object({
+  content: z
+    .string()
+    .trim()
+    .min(1, "Note content is required")
+    .max(4000, "Note must be 4000 characters or fewer"),
+});
+
+export const createReminderSchema = z.object({
+  applicationId: z.string().uuid("Invalid application ID").optional().nullable(),
+  title: z.string().trim().min(1, "Reminder title is required").max(160),
+  description: z.string().trim().max(500).optional().nullable(),
+  dueAt: z.string().datetime({ message: "Valid due date/time is required" }),
+});
+
+export const updateReminderSchema = z.object({
+  id: z.string().uuid("Invalid reminder ID"),
+  completed: z.boolean(),
+});

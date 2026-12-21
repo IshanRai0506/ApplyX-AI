@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
+import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { FileSearch } from "lucide-react";
 
 interface AnalysisResult {
@@ -64,12 +66,12 @@ export default function AnalyzerPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">AI Job Description Analyzer</h1>
-        <p className="text-sm text-muted-foreground">
-          Paste any job description to extract structured requirements, core skills, and keywords.
-        </p>
-      </div>
+      <PageHeader
+        title="AI Job Description Analyzer"
+        description="Paste any job description to extract structured requirements, core skills, and keywords."
+      />
+
+      <AiConsentBanner />
 
       {fallbackNotice && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">

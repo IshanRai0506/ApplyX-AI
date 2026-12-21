@@ -39,3 +39,33 @@ export async function withUserDb<T>(
     { maxWait: 10_000, timeout: 20_000 }
   );
 }
+
+/**
+ * Executes user-scoped RLS operations inside the same transaction AFTER running
+ * a server-role precondition hook (e.g. acquiring a `FOR SHARE` discovery lock
+ * row fence). PostgreSQL row locks remain held across `SET LOCAL ROLE authenticated`
+ * until the transaction commits or rolls back.
+ */
+export async function withUserDbFenced<T>(
+  userId: string,
+  beforeRoleSwitch: (tx: Prisma.TransactionClient) => Promise<void>,
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  txOptions?: { maxWait?: number; timeout?: number }
+): Promise<T> {
+  const validUserId = uuidSchema.parse(userId);
+  return prisma.$transaction(
+    async (tx) => {
+      await beforeRoleSwitch(tx);
+      await tx.$queryRaw`
+        SELECT
+          set_config('role', 'authenticated', true),
+          set_config('request.jwt.claim.sub', ${validUserId}, true)
+      `;
+      return fn(tx);
+    },
+    {
+      maxWait: txOptions?.maxWait ?? 10_000,
+      timeout: txOptions?.timeout ?? 20_000,
+    }
+  );
+}

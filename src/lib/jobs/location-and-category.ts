@@ -51,6 +51,7 @@ export type RemoteScope =
   | "WORLDWIDE"
   | "INDIA_REMOTE"
   | "COUNTRY_RESTRICTED"
+  | "REMOTE_UNKNOWN"
   | "ONSITE_OR_HYBRID";
 
 export type ExperienceBucket =
@@ -88,6 +89,13 @@ const COUNTRY_ALIASES: Array<[RegExp, string]> = [
   [/\b(uae|united arab emirates|dubai|abu dhabi)\b/i, "UAE"],
 ];
 
+const REGION_ALIASES: Array<[RegExp, string]> = [
+  [/\b(emea|europe|eu\s*only|european\s*union)\b/i, "EMEA"],
+  [/\b(apac|asia[- ]?pacific)\b/i, "APAC"],
+  [/\b(latam|latin\s*america)\b/i, "LATAM"],
+  [/\b(north\s*america|us\/canada|usa\/canada|americas)\b/i, "North America"],
+];
+
 export function parseSafeDate(raw: string | number | Date | null | undefined): Date | null {
   if (raw === null || raw === undefined || raw === "") return null;
   const d = raw instanceof Date ? raw : new Date(raw);
@@ -114,8 +122,19 @@ export function classifyJobLocation(
     }
   }
 
-  let country: string | null = city ? "India" : null;
+  let country: string | null = city || /\bindia\b/i.test(text) ? "India" : null;
+  let region: string | null = null;
+
   if (!country) {
+    for (const [pattern, canonical] of REGION_ALIASES) {
+      if (pattern.test(text)) {
+        region = canonical;
+        break;
+      }
+    }
+  }
+
+  if (!country && !region) {
     for (const [pattern, canonical] of COUNTRY_ALIASES) {
       if (pattern.test(text)) {
         country = canonical;
@@ -124,11 +143,12 @@ export function classifyJobLocation(
     }
   }
 
-  const isWorldwide =
-    /\b(worldwide|global|anywhere|remote\s*-?\s*anywhere)\b/i.test(lower) &&
-    !country;
+  const isExplicitWorldwide =
+    /\b(worldwide|global|anywhere|remote\s*[-–—]?\s*anywhere|international)\b/i.test(lower) &&
+    !country &&
+    !region;
 
-  if (isWorldwide) {
+  if (isExplicitWorldwide) {
     return {
       country: "Worldwide",
       city: null,
@@ -140,21 +160,21 @@ export function classifyJobLocation(
     return { country: "India", city, remoteScope: "INDIA_REMOTE" };
   }
 
-  if (isRemote && country) {
-    return { country, city, remoteScope: "COUNTRY_RESTRICTED" };
+  if (isRemote && (country || region)) {
+    return { country: country ?? region, city, remoteScope: "COUNTRY_RESTRICTED" };
   }
 
-  if (isRemote && !country) {
-    // Ambiguous "Remote" with no country restriction specified -> label as Worldwide only if explicitly global, else Country Restricted/Unspecified
+  if (isRemote && !country && !region) {
+    // Ambiguous "Remote" without country/region/worldwide qualifier -> mark REMOTE_UNKNOWN honestly
     return {
-      country: text ? text.split(",")[0]?.trim() || "Worldwide" : "Worldwide",
+      country: null,
       city: null,
-      remoteScope: text && !/\bremote\b/i.test(text) ? "COUNTRY_RESTRICTED" : "WORLDWIDE",
+      remoteScope: "REMOTE_UNKNOWN",
     };
   }
 
   return {
-    country: country ?? (text.split(",").pop()?.trim() || null),
+    country: country ?? region ?? (text.split(",").pop()?.trim() || null),
     city: city ?? (text.split(",")[0]?.trim() || null),
     remoteScope: "ONSITE_OR_HYBRID",
   };
@@ -204,20 +224,45 @@ export function matchesExperienceBucket(
   job: { experienceLevel: string | null; employmentType: string; title: string; description: string },
   bucket: ExperienceBucket
 ): boolean {
+  const titleText = job.title.toLowerCase();
   const text = `${job.title} ${job.description.slice(0, 800)}`.toLowerCase();
+  const isSeniorOrLead = job.experienceLevel === "SENIOR" || job.experienceLevel === "LEAD";
+  const isMidOrAbove = isSeniorOrLead || job.experienceLevel === "MID";
+
   switch (bucket) {
     case "INTERNSHIP":
-      return job.experienceLevel === "INTERN" || job.employmentType === "INTERNSHIP" || /\bintern/.test(text);
+      return (
+        job.experienceLevel === "INTERN" ||
+        job.employmentType === "INTERNSHIP" ||
+        /\bintern(?:ship)?\b|\bco-?op\b/.test(titleText)
+      );
     case "FRESHER":
+      if (isMidOrAbove) return false;
       return (
         job.experienceLevel === "ENTRY" ||
+        job.experienceLevel === "INTERN" ||
+        job.employmentType === "INTERNSHIP" ||
         job.employmentType === "GRADUATE" ||
-        /\b(fresher|new grad|graduate|entry level|0 years)\b/.test(text)
+        /\b(fresher|new\s+grad|graduate\s+engineer\s+trainee|graduate\s+trainee|\(get\)|entry[- ]?level|0\s*years|0\s*[-–to]+\s*1\s*year|1\s*year\s*or\s*less)\b/.test(
+          text
+        )
       );
     case "0_1":
-      return job.experienceLevel === "ENTRY" || /\b(0\s*[-–to]+\s*1|1\+?\s*year)\b/.test(text);
+      if (isMidOrAbove) return false;
+      return (
+        job.experienceLevel === "ENTRY" ||
+        job.experienceLevel === "INTERN" ||
+        job.employmentType === "INTERNSHIP" ||
+        job.employmentType === "GRADUATE" ||
+        /\b(0\s*[-–to]+\s*1\s*year|0\s*years|1\s*year\s*or\s*less|up\s*to\s*1\s*year)\b/.test(text)
+      );
     case "1_2":
-      return job.experienceLevel === "ENTRY" || job.experienceLevel === "MID" || /\b(1\s*[-–to]+\s*2|2\+?\s*years?)\b/.test(text);
+      if (isSeniorOrLead) return false;
+      return (
+        job.experienceLevel === "ENTRY" ||
+        job.experienceLevel === "MID" ||
+        /\b(1\s*[-–to]+\s*2|0\s*[-–to]+\s*2|2\+?\s*years?)\b/.test(text)
+      );
     case "2_3":
       return job.experienceLevel === "MID" || /\b(2\s*[-–to]+\s*3|3\+?\s*years?)\b/.test(text);
     case "3_5":

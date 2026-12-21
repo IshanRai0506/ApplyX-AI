@@ -42,6 +42,7 @@ export async function GET(request: NextRequest) {
     experienceBucket,
     category,
     techOnly,
+    saved,
     skill,
     freshness,
     sort,
@@ -71,6 +72,7 @@ export async function GET(request: NextRequest) {
     andConditions.push({
       OR: [
         { country: { contains: "India", mode: "insensitive" } },
+        { country: { equals: "Worldwide", mode: "insensitive" } },
         ...INDIA_CITIES.map((c) => ({ location: { contains: c, mode: "insensitive" as const } })),
         ...INDIA_CITIES.map((c) => ({ city: { contains: c, mode: "insensitive" as const } })),
       ],
@@ -92,6 +94,11 @@ export async function GET(request: NextRequest) {
       ],
     });
   }
+  if (saved === true) {
+    andConditions.push({
+      savedBy: { some: { userId: auth.user.id } },
+    });
+  }
 
   const where: Prisma.JobWhereInput = {
     isExpired: false,
@@ -105,7 +112,7 @@ export async function GET(request: NextRequest) {
     ...(skill ? { skills: { has: skill } } : {}),
   };
 
-  const orderBy: Prisma.JobOrderByWithRelationInput =
+  const primaryOrderBy: Prisma.JobOrderByWithRelationInput =
     sort === "deadline" || sort === "closing_soon"
       ? { deadlineAt: "asc" }
       : sort === "salary"
@@ -115,13 +122,28 @@ export async function GET(request: NextRequest) {
       : sort === "title"
       ? { title: "asc" }
       : { createdAt: "desc" };
+  const orderBy: Prisma.JobOrderByWithRelationInput[] = [
+    primaryOrderBy,
+    { id: "asc" },
+  ];
 
   const skip = (page - 1) * limit;
 
-  const needsInMemoryFilter = Boolean(category || experienceBucket || remoteScope || techOnly);
+  const normalizedCountry = country?.trim().toLowerCase();
+  const isDefaultIndiaFirstMarket = !normalizedCountry || normalizedCountry === "all";
+  const isDefaultIndiaFirstBestMatch = isDefaultIndiaFirstMarket && sort === "best_match";
+
+  const needsInMemoryFilter = Boolean(
+    category ||
+      experienceBucket ||
+      remoteScope ||
+      techOnly ||
+      normalizedCountry === "india" ||
+      sort === "best_match"
+  );
 
   const data = await withUserDb(auth.user.id, async (tx) => {
-    const [jobs, total, savedIds, matches, profile] = await Promise.all([
+    const [jobs, total, profile] = await Promise.all([
       tx.job.findMany({
         where,
         orderBy,
@@ -129,14 +151,6 @@ export async function GET(request: NextRequest) {
         take: needsInMemoryFilter ? 150 : limit,
       }),
       tx.job.count({ where }),
-      tx.savedJob.findMany({
-        where: { userId: auth.user.id },
-        select: { jobId: true },
-      }),
-      tx.jobMatch.findMany({
-        where: { userId: auth.user.id },
-        select: { jobId: true, overallScore: true },
-      }),
       tx.profile.findUnique({
         where: { userId: auth.user.id },
         select: {
@@ -145,6 +159,21 @@ export async function GET(request: NextRequest) {
         },
       }),
     ]);
+
+    const jobIds = jobs.map((j) => j.id);
+    const [savedIds, matches] =
+      jobIds.length > 0
+        ? await Promise.all([
+            tx.savedJob.findMany({
+              where: { userId: auth.user.id, jobId: { in: jobIds } },
+              select: { jobId: true },
+            }),
+            tx.jobMatch.findMany({
+              where: { userId: auth.user.id, jobId: { in: jobIds } },
+              select: { jobId: true, overallScore: true },
+            }),
+          ])
+        : [[], []];
 
     return { jobs, total, savedIds, matches, profile };
   });
@@ -168,6 +197,17 @@ export async function GET(request: NextRequest) {
     const recency = getRecencyInfo(j.postedAt);
     const locInfo = classifyJobLocation(j.location || j.country, j.workMode === "REMOTE");
     const inferredCategory = inferJobCategory(j.title, j.description, j.employmentType);
+    const indiaEligibilityTier =
+      locInfo.remoteScope === "ONSITE_OR_HYBRID" && locInfo.country === "India"
+        ? 0
+        : locInfo.remoteScope === "INDIA_REMOTE"
+        ? 1
+        : locInfo.remoteScope === "WORLDWIDE"
+        ? 2
+        : locInfo.remoteScope === "REMOTE_UNKNOWN"
+        ? 3
+        : 4;
+
     return {
       ...j,
       isSaved: savedSet.has(j.id),
@@ -175,11 +215,19 @@ export async function GET(request: NextRequest) {
       ageCategory: recency.ageCategory,
       recencyTier: recency.tier,
       remoteScope: locInfo.remoteScope,
+      indiaEligibilityTier,
       category: inferredCategory,
       lastVerifiedAt: j.lastVerifiedAt ?? j.updatedAt,
     };
   });
 
+  if (country && country.toLowerCase() === "india") {
+    enriched = enriched.filter(
+      (j) =>
+        j.indiaEligibilityTier <= 2 ||
+        (j.country?.toLowerCase() === "india" && j.remoteScope !== "REMOTE_UNKNOWN")
+    );
+  }
   if (category) {
     enriched = enriched.filter((j) => j.category === category);
   }
@@ -194,15 +242,31 @@ export async function GET(request: NextRequest) {
   }
 
   const effectiveTotal = needsInMemoryFilter ? enriched.length : data.total;
+  if (sort === "best_match") {
+    const getSortTimestamp = (j: { postedAt: Date | null; createdAt: Date }) =>
+      (j.postedAt ?? j.createdAt).getTime();
+
+    enriched.sort((a, b) => {
+      if (isDefaultIndiaFirstBestMatch) {
+        if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
+          return a.indiaEligibilityTier - b.indiaEligibilityTier;
+        }
+        if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
+      } else {
+        if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
+        if (a.indiaEligibilityTier !== b.indiaEligibilityTier) {
+          return a.indiaEligibilityTier - b.indiaEligibilityTier;
+        }
+      }
+      const scoreDiff = (b.matchScore ?? -1) - (a.matchScore ?? -1);
+      if (scoreDiff !== 0) return scoreDiff;
+      const timeDiff = getSortTimestamp(b) - getSortTimestamp(a);
+      if (timeDiff !== 0) return timeDiff;
+      return a.id.localeCompare(b.id);
+    });
+  }
   if (needsInMemoryFilter) {
     enriched = enriched.slice(skip, skip + limit);
-  }
-
-  if (sort === "best_match") {
-    enriched.sort((a, b) => {
-      if (a.recencyTier !== b.recencyTier) return a.recencyTier - b.recencyTier;
-      return (b.matchScore ?? -1) - (a.matchScore ?? -1);
-    });
   }
 
   const defaultCountry =
@@ -210,6 +274,8 @@ export async function GET(request: NextRequest) {
     (data.profile?.location && /india/i.test(data.profile.location) ? "India" : null) ||
     "India";
   const defaultCity = data.profile?.preferences?.cities?.[0] || "";
+
+  const isCandidateWindowLimited = needsInMemoryFilter && data.total > 150;
 
   return NextResponse.json({
     jobs: enriched,
@@ -222,6 +288,7 @@ export async function GET(request: NextRequest) {
       limit,
       total: effectiveTotal,
       totalPages: Math.max(1, Math.ceil(effectiveTotal / limit)),
+      isCandidateWindowLimited,
     },
   });
 }

@@ -9,6 +9,7 @@ import { Progress } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { isSafeHttpUrl } from "@/lib/utils";
 import {
   AlertTriangle,
@@ -225,12 +226,34 @@ function OneClickApplyContent() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">One-Click Apply</h1>
-        <p className="text-sm text-muted-foreground">
-          Prepare a complete, verified application pack in seconds—then review, autofill with the
-          ApplyX Chrome Extension on supported portals, and confirm submission honestly.
-        </p>
+      <PageHeader
+        title="One-Click Apply"
+        description="Prepare a complete, verified application pack in seconds—then review, autofill with the ApplyX Chrome Extension on supported portals, and confirm submission."
+      />
+
+      <div className="grid gap-2.5 sm:grid-cols-4">
+        {[
+          { step: "1", label: "Select Job & Resume", done: Boolean(selectedJobId) },
+          { step: "2", label: "Generate Pack", done: Boolean(pack) },
+          { step: "3", label: "Extension & Review", done: Boolean(pack?.readiness?.ready) },
+          { step: "4", label: "Manual Submit & Confirm", done: Boolean(pack?.application?.userConfirmed) },
+        ].map((item) => (
+          <div
+            key={item.step}
+            className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-xs"
+          >
+            <span
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-semibold ${
+                item.done
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "bg-muted text-muted-foreground"
+              }`}
+            >
+              {item.step}
+            </span>
+            <span className="font-medium text-foreground">{item.label}</span>
+          </div>
+        ))}
       </div>
 
       <AiConsentBanner />

@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { Copy, Wand2 } from "lucide-react";
 
 const PRESET_QUESTIONS = [
@@ -71,12 +72,10 @@ export default function AssistantPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Application Question Assistant</h1>
-        <p className="text-sm text-muted-foreground">
-          Prepare grounded answers to common application questions with tone and length controls.
-        </p>
-      </div>
+      <PageHeader
+        title="Application Question Assistant"
+        description="Prepare grounded answers to common application questions with tone and length controls."
+      />
 
       {fallbackNotice && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">

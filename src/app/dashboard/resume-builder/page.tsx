@@ -9,6 +9,7 @@ import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { Download, Pencil, PenTool, Save, Trash2 } from "lucide-react";
 import type { TailoredResumeContent } from "@/lib/validations/ai";
 
@@ -207,13 +208,10 @@ export default function ResumeBuilderPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">AI Resume Builder</h1>
-        <p className="text-sm text-muted-foreground">
-          Generate factually grounded, job-tailored resumes across 4 templates, compare against your
-          original profile, edit, and export PDF or DOCX.
-        </p>
-      </div>
+      <PageHeader
+        title="AI Resume Builder"
+        description="Generate factually grounded, job-tailored resumes across templates, compare against your original profile, edit, and export PDF or DOCX."
+      />
 
       <AiConsentBanner />
 

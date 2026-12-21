@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { requireApiUser } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { runWorldwideDiscovery } from "@/services/discovery/engine";
+import {
+  DiscoveryAlreadyRunningError,
+  runWorldwideDiscovery,
+} from "@/services/discovery/engine";
+
+export const maxDuration = 150;
 
 export async function POST() {
   const auth = await requireApiUser();
@@ -22,11 +27,18 @@ export async function POST() {
     const summary = await runWorldwideDiscovery({
       triggeredBy: "MANUAL",
       targetUserId: auth.user.id,
+      maxDurationMs: 75_000,
     });
     return NextResponse.json({ summary });
   } catch (err) {
+    if (err instanceof DiscoveryAlreadyRunningError) {
+      return NextResponse.json(
+        { ok: false, error: "A discovery run is already in progress." },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Worldwide job discovery failed." },
+      { ok: false, error: "Worldwide job discovery failed." },
       { status: 500 }
     );
   }
