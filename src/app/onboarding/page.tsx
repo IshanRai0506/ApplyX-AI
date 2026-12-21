@@ -108,29 +108,50 @@ export default function OnboardingPage() {
             }),
           });
         } else if (step === 4) {
+          const seenSkills = new Set<string>();
           const skills = skillsCsv
             .split(",")
             .map((s) => s.trim())
-            .filter(Boolean);
-          for (const name of skills) {
-            await fetch("/api/profile/sections", {
+            .filter((name) => {
+              if (!name) return false;
+              const key = name.toLowerCase();
+              if (seenSkills.has(key)) return false;
+              seenSkills.add(key);
+              return true;
+            });
+          const trimmedProjectName = projectName.trim();
+          const trimmedProjectDesc = projectDesc.trim();
+
+          if (skills.length > 0 || trimmedProjectName) {
+            const res = await fetch("/api/profile/sections", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                section: "skill",
-                data: { name, category: "TECHNICAL" },
+                section: "skills_and_project",
+                data: {
+                  skills: skills.map((name) => ({ name, category: "TECHNICAL" })),
+                  project: trimmedProjectName
+                    ? {
+                        name: trimmedProjectName,
+                        description: trimmedProjectDesc || null,
+                      }
+                    : null,
+                },
               }),
             });
-          }
-          if (projectName) {
-            await fetch("/api/profile/sections", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                section: "project",
-                data: { name: projectName, description: projectDesc || null },
-              }),
-            });
+            if (!res.ok) {
+              const payload = await res.json().catch(() => null);
+              const description =
+                typeof payload?.error === "string" && payload.error.trim()
+                  ? payload.error
+                  : "Please check your skills and project entries and try again.";
+              toast({
+                title: "Could not save skills & project",
+                description,
+                variant: "error",
+              });
+              return;
+            }
           }
         } else if (step === 5) {
           await fetch("/api/profile/sections", {
