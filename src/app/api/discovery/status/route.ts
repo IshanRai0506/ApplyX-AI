@@ -21,6 +21,18 @@ export async function GET() {
     prisma.discoveryRun.findMany({
       orderBy: { startedAt: "desc" },
       take: 5,
+      select: {
+        id: true,
+        triggeredBy: true,
+        status: true,
+        sourcesQueried: true,
+        jobsFound: true,
+        newJobs: true,
+        expiredRemoved: true,
+        matchesCreated: true,
+        startedAt: true,
+        finishedAt: true,
+      },
     }),
     withUserDb(auth.user.id, (tx) =>
       tx.notification.findMany({

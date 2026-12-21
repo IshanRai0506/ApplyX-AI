@@ -162,7 +162,7 @@ describe("Stage 7D-A — Shared HTTP resilience helper (fetchJsonWithRetry)", ()
     expect(netRes).toEqual({
       ok: false,
       kind: "NETWORK",
-      message: "ECONNRESET",
+      message: "Network request failed",
     });
     expect(netFetch).toHaveBeenCalledTimes(2);
 

@@ -127,12 +127,97 @@ const ALLOWED_REFRESH_ERROR_TYPES = new Set<string>([
   "PrismaClientValidationError",
 ]);
 
+const ALLOWED_BOARD_ERROR_KINDS = new Set<string>([
+  "HTTP_PERMANENT",
+  "HTTP_TRANSIENT",
+  "RATE_LIMITED",
+  "TIMEOUT",
+  "CANCELLED",
+  "NETWORK",
+  "INVALID_JSON",
+  "UNEXPECTED",
+]);
+
 function getSafeErrorType(err: unknown): string {
   return err instanceof Error
     ? ALLOWED_REFRESH_ERROR_TYPES.has(err.name)
       ? err.name
       : "Error"
     : typeof err;
+}
+
+function getSafeBoardErrorMessage(kind: string, status?: number): string {
+  switch (kind) {
+    case "CANCELLED":
+      return "Cancelled before board request completed";
+    case "TIMEOUT":
+      return "Board request timed out";
+    case "NETWORK":
+      return "Network request failed";
+    case "INVALID_JSON":
+      return "Invalid JSON response";
+    case "HTTP_PERMANENT":
+    case "HTTP_TRANSIENT":
+    case "RATE_LIMITED":
+      return status !== undefined ? `HTTP ${status}` : "HTTP error";
+    default:
+      return "Board processing failed";
+  }
+}
+
+function sanitizeBoardDiagnostics(
+  boardErrors?: BoardDiagnostic[]
+): BoardDiagnostic[] | undefined {
+  if (!boardErrors || boardErrors.length === 0) return undefined;
+  return boardErrors.map((b) => {
+    const safeKind = ALLOWED_BOARD_ERROR_KINDS.has(b.kind) ? b.kind : "UNEXPECTED";
+    const safeStatus =
+      typeof b.status === "number" &&
+      Number.isInteger(b.status) &&
+      b.status >= 100 &&
+      b.status <= 599
+        ? b.status
+        : undefined;
+    const safeBoard =
+      typeof b.board === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(b.board)
+        ? b.board
+        : "unknown";
+    return {
+      board: safeBoard,
+      kind: safeKind,
+      ...(safeStatus !== undefined ? { status: safeStatus } : {}),
+      message: getSafeBoardErrorMessage(safeKind, safeStatus),
+    };
+  });
+}
+
+function sanitizeAdapterOutcomeError(
+  rawError: string | undefined,
+  safeBoardErrors: BoardDiagnostic[] | undefined
+): string | undefined {
+  if (safeBoardErrors && safeBoardErrors.length > 0) {
+    const summary = safeBoardErrors
+      .slice(0, 3)
+      .map((b) => `${b.board}: ${b.message}`)
+      .join("; ");
+    return safeBoardErrors.length > 3
+      ? `${summary} (+${safeBoardErrors.length - 3} more)`
+      : summary;
+  }
+  if (!rawError) return undefined;
+  const httpMatch = rawError.match(/\bHTTP\s+([1-5]\d{2})\b/i);
+  if (httpMatch?.[1]) return `HTTP ${httpMatch[1]}`;
+  if (/\b(?:timed?\s*out|timeout)\b/i.test(rawError)) return "TIMEOUT";
+  if (/\b(?:cancelled|canceled|aborted)\b/i.test(rawError)) return "CANCELLED";
+  if (/\b(?:invalid json|invalid_json)\b/i.test(rawError)) return "INVALID_JSON";
+  if (
+    /\b(?:network|econnrefused|econnreset|enotfound|etimedout|fetch failed)\b/i.test(
+      rawError
+    )
+  ) {
+    return "NETWORK";
+  }
+  return "Adapter request failed";
 }
 
 async function runWithConcurrency<T>(
@@ -572,21 +657,23 @@ export async function runWorldwideDiscovery(
         const adapter = adapters[idx]!;
         if (res.status === "fulfilled") {
           const outcome = res.value;
+          const safeBoardErrors = sanitizeBoardDiagnostics(outcome.boardErrors);
+          const safeError = sanitizeAdapterOutcomeError(outcome.error, safeBoardErrors);
           sourceStatuses[adapter.name] = {
             status: outcome.status,
             count: outcome.jobs.length,
-            ...(outcome.error ? { error: outcome.error } : {}),
-            ...(outcome.boardErrors?.length ? { boardErrors: outcome.boardErrors } : {}),
+            ...(safeError ? { error: safeError } : {}),
+            ...(safeBoardErrors?.length ? { boardErrors: safeBoardErrors } : {}),
           };
           collected.push(...outcome.jobs);
           if (outcome.status === "OK" || outcome.status === "PARTIAL") {
             hasOkOrPartialSuccess = true;
           }
-          if (outcome.boardErrors?.some((b) => b.kind === "CANCELLED")) {
+          if (safeBoardErrors?.some((b) => b.kind === "CANCELLED")) {
             hasCancelledBoardDiagnostic = true;
           }
           if (outcome.status === "ERROR" || outcome.status === "PARTIAL") {
-            const msg = outcome.error ?? "Source reported partial/error status";
+            const msg = safeError ?? "Source reported partial/error status";
             errors.push({ source: adapter.name, message: msg });
             logger.warn("Discovery adapter reported errors", {
               source: adapter.name,
@@ -595,10 +682,15 @@ export async function runWorldwideDiscovery(
             });
           }
         } else {
-          const msg = res.reason instanceof Error ? res.reason.message : "Unknown source error";
+          const errorType = getSafeErrorType(res.reason);
+          const msg = `Adapter request failed (${errorType})`;
           sourceStatuses[adapter.name] = { status: "ERROR", count: 0, error: msg };
           errors.push({ source: adapter.name, message: msg });
-          logger.warn("Discovery adapter failed", { source: adapter.name, error: msg });
+          logger.warn("Discovery adapter failed", {
+            source: adapter.name,
+            errorType,
+            reason: "Adapter execution rejected",
+          });
         }
       });
 
@@ -727,12 +819,19 @@ export async function runWorldwideDiscovery(
       }
     } catch (err) {
       selectiveDescFetchFailed = true;
-      const message =
-        err instanceof Error ? err.message : "Selective description fetch failed";
-      errors.push({ source: "DESCRIPTION_LOOKUP", message });
+      const errorType = getSafeErrorType(err);
+      errors.push({
+        source: "DESCRIPTION_LOOKUP",
+        message: `Selective description lookup failed (${errorType})`,
+      });
       logger.warn(
         "Selective description lookup failed; disabling description enrichment for this run",
-        { error: message, candidateCount: crossSourceIdsNeedingDesc.size }
+        {
+          source: "DESCRIPTION_LOOKUP",
+          errorType,
+          candidateCount: crossSourceIdsNeedingDesc.size,
+          reason: "Database description lookup failed",
+        }
       );
     }
   } else if (crossSourceIdsNeedingDesc.size > 0 && isCancelled()) {
@@ -882,12 +981,19 @@ export async function runWorldwideDiscovery(
           triggerLeaseLost();
           recordCancellation("persistence");
         } else {
-          const message =
-            err instanceof Error ? err.message : "Bulk refresh updateMany failed";
-          errors.push({ source: "REFRESH_BATCH", message });
+          const errorType = getSafeErrorType(err);
+          errors.push({
+            source: "REFRESH_BATCH",
+            message: `Bulk refresh update failed (${errorType})`,
+          });
           logger.warn(
             "Bulk refresh updateMany failed; falling back to bounded individual updates",
-            { error: message, count: ids.length }
+            {
+              source: "REFRESH_BATCH",
+              errorType,
+              count: ids.length,
+              reason: "Database bulk refresh update failed",
+            }
           );
           const fallbackStopped = await runWithConcurrency(
             ids,
@@ -909,18 +1015,11 @@ export async function runWorldwideDiscovery(
                   recordCancellation("persistence");
                   return;
                 }
-                const itemMessage =
-                  itemErr instanceof Error ? itemErr.message : `Failed to refresh job ${id}`;
+                const errorType = getSafeErrorType(itemErr);
                 errors.push({
                   source: "REFRESH_ITEM",
-                  message: itemMessage,
+                  message: `Individual refresh update failed (${errorType})`,
                 });
-                const errorType =
-                  itemErr instanceof Error
-                    ? ALLOWED_REFRESH_ERROR_TYPES.has(itemErr.name)
-                      ? itemErr.name
-                      : "Error"
-                    : typeof itemErr;
                 logger.warn("Individual refresh fallback update failed", {
                   source: "REFRESH_ITEM",
                   jobId: id,
@@ -1031,8 +1130,7 @@ export async function runWorldwideDiscovery(
         recordCancellation("persistence");
         return;
       }
-      const message =
-        err instanceof Error ? err.message : "Database persistence failed";
+      const errorType = getSafeErrorType(err);
       const source = op.kind === "enrich_update" ? "ENRICH_UPDATE" : "JOB_UPSERT";
       const ref =
         op.kind === "enrich_update"
@@ -1040,12 +1138,13 @@ export async function runWorldwideDiscovery(
           : `${op.job.source}:${op.job.sourceId}`;
       errors.push({
         source,
-        message: `${ref}: ${message}`,
+        message: `${ref}: Database persistence failed (${errorType})`,
       });
       logger.warn("Discovery job persistence failed", {
         source,
         ref,
-        error: message,
+        errorType,
+        reason: "Database persistence failed",
       });
     }
   }, isCancelled);

@@ -33,8 +33,8 @@ describe("Stage 7F-E5B — /api/discovery/refresh runtime budget and contract", 
     mockCheckRateLimit.mockResolvedValue({ allowed: true });
   });
 
-  it("exports maxDuration=120 for manual discovery refresh", () => {
-    expect(maxDuration).toBe(120);
+  it("exports maxDuration=150 for manual discovery refresh", () => {
+    expect(maxDuration).toBe(150);
   });
 
   it("returns 401 when unauthenticated without checking rate limit or starting discovery", async () => {

@@ -712,4 +712,27 @@ describe("Stage 7F-E3A — HTTP & Adapter Cancellation", () => {
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+
+  it("sanitizes raw NETWORK exception messages containing URLs and connection details", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error(
+        "connect ECONNREFUSED https://internal.example.com?token=secret-xyz postgresql://app:pw@db.internal:5432/prod"
+      );
+    });
+
+    const res = await fetchJsonWithRetry("https://example.com/api", {
+      maxRetries: 0,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    expect(res).toEqual({
+      ok: false,
+      kind: "NETWORK",
+      message: "Network request failed",
+    });
+    expect(JSON.stringify(res)).not.toContain("internal.example.com");
+    expect(JSON.stringify(res)).not.toContain("secret-xyz");
+    expect(JSON.stringify(res)).not.toContain("postgresql://");
+    expect(JSON.stringify(res)).not.toContain("db.internal");
+  });
 });

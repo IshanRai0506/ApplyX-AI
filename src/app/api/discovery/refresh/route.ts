@@ -6,7 +6,7 @@ import {
   runWorldwideDiscovery,
 } from "@/services/discovery/engine";
 
-export const maxDuration = 120;
+export const maxDuration = 150;
 
 export async function POST() {
   const auth = await requireApiUser();

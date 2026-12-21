@@ -144,7 +144,14 @@ export default async function DashboardOverviewPage() {
         }),
         tx.job.count({ where: { isPublic: true, isExpired: false } }),
         tx.job.count({ where: { isPublic: true, isExpired: false, createdAt: { gte: todayStart } } }),
-        tx.discoveryRun.findFirst({ orderBy: { startedAt: "desc" } }),
+        tx.discoveryRun.findFirst({
+          orderBy: { startedAt: "desc" },
+          select: {
+            status: true,
+            newJobs: true,
+            finishedAt: true,
+          },
+        }),
       ]);
       return {
         profile,

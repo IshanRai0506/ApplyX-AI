@@ -368,13 +368,13 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
       {
         board: "board-2",
         kind: "CANCELLED",
-        message: "Cancelled before board request started",
+        message: "Cancelled before board request completed",
       },
     ]);
     expect(summary.sourceStatuses.SRC_NON_ATS).toEqual({
       status: "ERROR",
       count: 0,
-      error: "Upstream stopped",
+      error: "Adapter request failed",
     });
 
     // Cancellation during adapters prevents launching persistence, expiry, or matching DB work
@@ -676,7 +676,7 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
         data: expect.objectContaining({
           status: "FAILED",
           errors: [
-            expect.objectContaining({ source: "SLOW_SRC", message: "Request cancelled" }),
+            expect.objectContaining({ source: "SLOW_SRC", message: "CANCELLED" }),
             expect.objectContaining({
               source: "DEADLINE",
               message: "Discovery deadline exceeded during adapters",
@@ -898,12 +898,156 @@ describe("Stage 7F-E3B — Engine-Level Deadline Propagation & Cooperative Cance
       expect(summary.sourceStatuses.REJECTING_SRC).toEqual({
         status: "ERROR",
         count: 0,
-        error: "Adapter aborted violently",
+        error: "Adapter request failed (Error)",
       });
       expect(prismaMock.job.upsert).not.toHaveBeenCalled();
       expect(unhandledRejections).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("17. sanitizes fulfilled adapter outcome.error and boardErrors containing URLs/connection details while preserving safe categories", async () => {
+    const rawSecretUrl = "https://internal-secret.example.com/token?key=secret-abc";
+    const rawDbDetail = "postgresql://app:pw@db.internal:5432/prod SELECT * FROM secrets";
+
+    const adapters: JobSourceAdapter[] = [
+      {
+        name: "NET_ERR_SRC",
+        fetchJobs: async () => [],
+        fetchJobsWithMeta: async () => ({
+          status: "ERROR",
+          jobs: [],
+          error: `connect ECONNREFUSED ${rawSecretUrl} ${rawDbDetail}`,
+        }),
+      },
+      {
+        name: "HTTP_ERR_SRC",
+        fetchJobs: async () => [],
+        fetchJobsWithMeta: async () => ({
+          status: "ERROR",
+          jobs: [],
+          error: `HTTP 503 from ${rawSecretUrl}`,
+        }),
+      },
+      {
+        name: "TIMEOUT_SRC",
+        fetchJobs: async () => [],
+        fetchJobsWithMeta: async () => ({
+          status: "ERROR",
+          jobs: [],
+          error: `Request timed out calling ${rawSecretUrl}`,
+        }),
+      },
+      {
+        name: "JSON_SRC",
+        fetchJobs: async () => [],
+        fetchJobsWithMeta: async () => ({
+          status: "ERROR",
+          jobs: [],
+          error: `Invalid JSON response from ${rawDbDetail}`,
+        }),
+      },
+      {
+        name: "CANCEL_SRC",
+        fetchJobs: async () => [],
+        fetchJobsWithMeta: async () => ({
+          status: "ERROR",
+          jobs: [],
+          error: `Request cancelled ${rawSecretUrl}`,
+        }),
+      },
+      {
+        name: "BOARD_SRC",
+        fetchJobs: async () => [],
+        fetchJobsWithMeta: async () => ({
+          status: "PARTIAL",
+          jobs: [makeJob("BOARD_SRC", "b-1")],
+          error: `bad-board: ${rawSecretUrl} ${rawDbDetail}`,
+          boardErrors: [
+            {
+              board: "bad-board",
+              kind: "NETWORK",
+              message: `fetch failed ${rawSecretUrl} ${rawDbDetail}`,
+            },
+            {
+              board: "https://evil.internal/path",
+              kind: "HTTP_TRANSIENT",
+              status: 502,
+              message: `upstream ${rawDbDetail}`,
+            },
+          ],
+        }),
+      },
+    ];
+
+    const summary = await runWorldwideDiscovery({
+      triggeredBy: "MANUAL",
+      adapters,
+    });
+
+    const persistedCall = (
+      prismaMock.discoveryRun.updateMany.mock.calls as unknown as Array<
+        [{ data?: { sourceStatuses?: unknown; errors?: unknown } }]
+      >
+    )[0]?.[0];
+    const persisted = persistedCall?.data;
+    const serialized = JSON.stringify({
+      summary,
+      persistedSourceStatuses: persisted?.sourceStatuses,
+      persistedErrors: persisted?.errors,
+    });
+
+    expect(serialized).not.toContain("internal-secret.example.com");
+    expect(serialized).not.toContain("secret-abc");
+    expect(serialized).not.toContain("postgresql://");
+    expect(serialized).not.toContain("db.internal");
+    expect(serialized).not.toContain("SELECT * FROM secrets");
+    expect(serialized).not.toContain("evil.internal");
+
+    expect(summary.sourceStatuses.NET_ERR_SRC).toEqual({
+      status: "ERROR",
+      count: 0,
+      error: "NETWORK",
+    });
+    expect(summary.sourceStatuses.HTTP_ERR_SRC).toEqual({
+      status: "ERROR",
+      count: 0,
+      error: "HTTP 503",
+    });
+    expect(summary.sourceStatuses.TIMEOUT_SRC).toEqual({
+      status: "ERROR",
+      count: 0,
+      error: "TIMEOUT",
+    });
+    expect(summary.sourceStatuses.JSON_SRC).toEqual({
+      status: "ERROR",
+      count: 0,
+      error: "INVALID_JSON",
+    });
+    expect(summary.sourceStatuses.CANCEL_SRC).toEqual({
+      status: "ERROR",
+      count: 0,
+      error: "CANCELLED",
+    });
+    expect(summary.sourceStatuses.BOARD_SRC).toEqual({
+      status: "PARTIAL",
+      count: 1,
+      error: "bad-board: Network request failed; unknown: HTTP 502",
+      boardErrors: [
+        {
+          board: "bad-board",
+          kind: "NETWORK",
+          message: "Network request failed",
+        },
+        {
+          board: "unknown",
+          kind: "HTTP_TRANSIENT",
+          status: 502,
+          message: "HTTP 502",
+        },
+      ],
+    });
+    expect(persisted?.sourceStatuses).toEqual(summary.sourceStatuses);
   });
 });

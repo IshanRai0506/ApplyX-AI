@@ -75,7 +75,7 @@ describe("Discovery engine regression (overlap lock, source isolation, staleness
     expect(persisted).toBeDefined();
     expect(persisted!.status).toBe("FAILED");
     expect(persisted!.errors).toEqual([
-      { source: "BROKEN_ADAPTER", message: "HTTP 503" },
+      { source: "BROKEN_ADAPTER", message: "Adapter request failed (Error)" },
       { source: "ENGINE", message: "Discovery run failed unexpectedly (Error)" },
     ]);
 

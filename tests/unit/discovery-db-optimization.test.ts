@@ -256,6 +256,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
   });
 
   it("disables description enrichment safely if selective description query fails while continuing salary/freshness updates", async () => {
+    const warnSpy = vi.spyOn(logger, "warn");
     prismaMock.job.findMany
       .mockResolvedValueOnce([
         {
@@ -283,7 +284,9 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
           applicationUrl: "https://example.com/ref/2",
         },
       ])
-      .mockRejectedValueOnce(new Error("DB timeout on description lookup")); // No eligible profiles -> recentPublicJobs skipped
+      .mockRejectedValueOnce(
+        new Error("postgresql://app:fake@db.internal/prod SELECT description FROM jobs")
+      ); // No eligible profiles -> recentPublicJobs skipped
 
     const summary = await runWorldwideDiscovery({
       triggeredBy: "MANUAL",
@@ -330,17 +333,32 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
     );
     expect(refreshCall?.[0]?.where?.id?.in).toEqual(["cs-fail-refresh"]);
 
-    // Failure recorded in DiscoveryRun errors and status becomes PARTIAL
+    // Failure recorded in DiscoveryRun errors with sanitized message and status becomes PARTIAL
     expect(summary.status).toBe("PARTIAL");
     const finalUpdate = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data;
     expect(finalUpdate.errors).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           source: "DESCRIPTION_LOOKUP",
-          message: "DB timeout on description lookup",
+          message: "Selective description lookup failed (Error)",
         }),
       ])
     );
+    expect(JSON.stringify(finalUpdate.errors)).not.toContain("postgresql://");
+    expect(JSON.stringify(finalUpdate.errors)).not.toContain("SELECT description FROM jobs");
+    const descWarn = warnSpy.mock.calls.find(
+      (c) =>
+        c[0] ===
+        "Selective description lookup failed; disabling description enrichment for this run"
+    );
+    expect(descWarn?.[1]).toEqual({
+      source: "DESCRIPTION_LOOKUP",
+      errorType: "Error",
+      candidateCount: 2,
+      reason: "Database description lookup failed",
+    });
+    expect(JSON.stringify(descWarn)).not.toContain("postgresql://");
+    expect(JSON.stringify(descWarn)).not.toContain("SELECT description FROM jobs");
   });
 
   it("batches multiple refresh-only cross-source matches into one updateMany and falls back with isolation on failure", async () => {
@@ -374,7 +392,9 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
 
     // Bulk refresh fails; expiry updateMany succeeds
     prismaMock.job.updateMany
-      .mockRejectedValueOnce(new Error("Bulk refresh failed"))
+      .mockRejectedValueOnce(
+        new Error("postgresql://app:fake@db.internal/prod UPDATE public.jobs failed")
+      )
       .mockResolvedValueOnce({ count: 0 });
 
     // Fallback: rf-1 fails individually with a custom Error.name, rf-2 succeeds
@@ -433,10 +453,34 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
     const finalErrors = prismaMock.discoveryRun.updateMany.mock.calls[0]?.[0]?.data?.errors;
     expect(finalErrors).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ source: "REFRESH_BATCH" }),
-        expect.objectContaining({ source: "REFRESH_ITEM" }),
+        expect.objectContaining({
+          source: "REFRESH_BATCH",
+          message: "Bulk refresh update failed (Error)",
+        }),
+        expect.objectContaining({
+          source: "REFRESH_ITEM",
+          message: "Individual refresh update failed (Error)",
+        }),
       ])
     );
+    const serializedErrors = JSON.stringify(finalErrors);
+    expect(serializedErrors).not.toContain("postgresql://");
+    expect(serializedErrors).not.toContain("UPDATE public.jobs");
+    expect(serializedErrors).not.toContain("Row lock error on rf-1");
+    expect(serializedErrors).not.toContain("SELECT_SECRET_TOKEN_CUSTOM_ERROR");
+    const batchWarn = warnSpy.mock.calls.find(
+      (c) =>
+        c[0] ===
+        "Bulk refresh updateMany failed; falling back to bounded individual updates"
+    );
+    expect(batchWarn?.[1]).toEqual({
+      source: "REFRESH_BATCH",
+      errorType: "Error",
+      count: 2,
+      reason: "Database bulk refresh update failed",
+    });
+    expect(JSON.stringify(batchWarn)).not.toContain("postgresql://");
+    expect(JSON.stringify(batchWarn)).not.toContain("UPDATE public.jobs");
   });
 
   it("caps concurrent persistence writes at PERSIST_CONCURRENCY=4 and isolates individual write failures", async () => {
@@ -619,6 +663,7 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
   });
 
   it("records individual ENRICH_UPDATE and JOB_UPSERT failures in DiscoveryRun errors while continuing remaining writes", async () => {
+    const warnSpy = vi.spyOn(logger, "warn");
     prismaMock.job.findMany
       .mockResolvedValueOnce([
         {
@@ -636,9 +681,13 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
       ])
       .mockResolvedValueOnce([{ id: "cs-err-id", description: "" }]); // No eligible profiles -> recentPublicJobs skipped
 
-    prismaMock.job.update.mockRejectedValueOnce(new Error("Enrichment write failed"));
+    prismaMock.job.update.mockRejectedValueOnce(
+      new Error("postgresql://app:fake@db.internal/prod UPDATE jobs enrich failed")
+    );
     prismaMock.job.upsert
-      .mockRejectedValueOnce(new Error("Upsert constraint error"))
+      .mockRejectedValueOnce(
+        new Error("INSERT INTO public.jobs violated constraint jobs_pkey")
+      )
       .mockResolvedValueOnce({ id: "ok-new-id" });
 
     const summary = await runWorldwideDiscovery({
@@ -677,13 +726,23 @@ describe("Stage 7F-C — Database Query & Write Optimization", () => {
       expect.arrayContaining([
         expect.objectContaining({
           source: "ENRICH_UPDATE",
-          message: expect.stringContaining("cs-err-id"),
+          message: "cs-err-id: Database persistence failed (Error)",
         }),
         expect.objectContaining({
           source: "JOB_UPSERT",
-          message: expect.stringContaining("GREENHOUSE:gh:upsert-fail"),
+          message: "GREENHOUSE:gh:upsert-fail: Database persistence failed (Error)",
         }),
       ])
     );
+    const serializedErrors = JSON.stringify(finalErrors);
+    expect(serializedErrors).not.toContain("postgresql://");
+    expect(serializedErrors).not.toContain("UPDATE jobs enrich");
+    expect(serializedErrors).not.toContain("INSERT INTO public.jobs");
+    const persistWarns = warnSpy.mock.calls.filter(
+      (c) => c[0] === "Discovery job persistence failed"
+    );
+    expect(persistWarns).toHaveLength(2);
+    expect(JSON.stringify(persistWarns)).not.toContain("postgresql://");
+    expect(JSON.stringify(persistWarns)).not.toContain("INSERT INTO public.jobs");
   });
 });

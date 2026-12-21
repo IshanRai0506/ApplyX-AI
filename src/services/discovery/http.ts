@@ -338,8 +338,6 @@ export async function fetchJsonWithRetry<T>(
         kind: isAbort ? "TIMEOUT" : "NETWORK",
         message: isAbort
           ? `Request timed out after ${effectiveTimeoutMs}ms`
-          : err instanceof Error
-          ? err.message
           : "Network request failed",
       };
 

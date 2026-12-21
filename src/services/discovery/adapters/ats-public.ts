@@ -312,13 +312,13 @@ async function runAtsBoardAdapter<T>(
         }
         const mapped = await map(res.data);
         return { ok: true, jobs: mapped };
-      } catch (err) {
+      } catch {
         return {
           ok: false,
           error: {
             board,
             kind: "UNEXPECTED",
-            message: err instanceof Error ? err.message : "Board processing failed",
+            message: "Board processing failed",
           },
         };
       }
