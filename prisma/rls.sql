@@ -114,6 +114,10 @@ CREATE POLICY discovery_runs_select_all ON public.discovery_runs
   FOR SELECT
   USING (public.current_app_user_id() IS NOT NULL);
 
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+  ON TABLE public.discovery_runs
+  FROM PUBLIC, anon, authenticated;
+
 -- Discovery locks: server-only singleton coordination table (no client policies or grants).
 -- Default privileges above grant DML on new public tables to `authenticated`, so explicit REVOKE is mandatory.
 -- DEPLOYMENT PREREQUISITE: Do not assume the server DB role bypasses RLS. Before applying this SQL
