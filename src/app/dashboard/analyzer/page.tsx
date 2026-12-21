@@ -9,7 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { FileSearch } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { FileSearch, Loader2 } from "lucide-react";
 
 interface AnalysisResult {
   extractedTitle: string;
@@ -66,15 +67,17 @@ export default function AnalyzerPage() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="AI Job Description Analyzer"
         description="Paste any job description to extract structured requirements, core skills, and keywords."
       />
+      </PageEnter>
 
       <AiConsentBanner />
 
       {fallbackNotice && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
           {fallbackNotice}
         </div>
       )}
@@ -118,8 +121,8 @@ export default function AnalyzerPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
-            <Button type="submit" disabled={loading}>
-              <FileSearch className="h-4 w-4" />
+            <Button type="submit" disabled={loading} aria-busy={loading}>
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSearch className="h-4 w-4" />}
               {loading ? "Analyzing..." : "Analyze Job Description"}
             </Button>
           </form>

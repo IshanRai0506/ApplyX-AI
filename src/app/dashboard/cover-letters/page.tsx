@@ -6,10 +6,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { Copy, FileText } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { Copy, FileText, Loader2 } from "lucide-react";
 
 interface CoverLetterItem {
   id: string;
@@ -23,6 +26,7 @@ interface CoverLetterItem {
 export default function CoverLettersPage() {
   const { toast } = useToast();
   const [letters, setLetters] = useState<CoverLetterItem[]>([]);
+  const [loadingList, setLoadingList] = useState(true);
   const [company, setCompany] = useState("");
   const [roleTitle, setRoleTitle] = useState("");
   const [tone, setTone] = useState("PROFESSIONAL");
@@ -34,10 +38,15 @@ export default function CoverLettersPage() {
   const [consentRequired, setConsentRequired] = useState(false);
 
   const loadLetters = async () => {
-    const res = await fetch("/api/ai/cover-letter");
-    if (res.ok) {
-      const data = await res.json();
-      setLetters(data.coverLetters ?? []);
+    setLoadingList(true);
+    try {
+      const res = await fetch("/api/ai/cover-letter");
+      if (res.ok) {
+        const data = await res.json();
+        setLetters(data.coverLetters ?? []);
+      }
+    } finally {
+      setLoadingList(false);
     }
   };
 
@@ -90,18 +99,20 @@ export default function CoverLettersPage() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="AI Cover Letter Generator"
         description="Generate tailored cover letters grounded in your verified projects, skills, and experience."
       />
+      </PageEnter>
 
       {fallbackNotice && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
           {fallbackNotice}
         </div>
       )}
       {consentRequired && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200">
           <span>
             Accept <strong>External AI Processing Consent</strong> to send PII-redacted career
             details to Google Gemini, or draft locally without external AI.
@@ -174,8 +185,8 @@ export default function CoverLettersPage() {
               value={userInstructions}
               onChange={(e) => setUserInstructions(e.target.value)}
             />
-            <Button type="submit" disabled={loading}>
-              <FileText className="h-4 w-4" />
+            <Button type="submit" disabled={loading} aria-busy={loading}>
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
               {loading ? "Generating..." : "Generate Cover Letter"}
             </Button>
           </form>
@@ -183,7 +194,16 @@ export default function CoverLettersPage() {
       </Card>
 
       <div className="space-y-4">
-        {letters.map((l) => (
+        {loadingList ? (
+          <Skeleton className="h-36 w-full" />
+        ) : letters.length === 0 ? (
+          <EmptyState
+            icon={<FileText className="h-5 w-5" />}
+            title="No cover letters generated yet"
+            description="Enter a company and role above to draft a tailored, profile-grounded cover letter."
+          />
+        ) : (
+          letters.map((l) => (
           <Card key={l.id}>
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
@@ -202,12 +222,13 @@ export default function CoverLettersPage() {
               </Button>
             </CardHeader>
             <CardContent>
-              <pre className="whitespace-pre-wrap font-sans text-sm text-muted-foreground">
+              <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-muted-foreground">
                 {l.content}
               </pre>
             </CardContent>
           </Card>
-        ))}
+          ))
+        )}
       </div>
     </div>
   );

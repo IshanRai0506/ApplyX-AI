@@ -7,16 +7,22 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { PageEnter } from "@/components/motion/page-enter";
 import { isSafeHttpUrl } from "@/lib/utils";
 import {
+  AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
   Copy,
   Download,
   ExternalLink,
+  Loader2,
+  Puzzle,
   ShieldCheck,
   Zap,
 } from "lucide-react";
@@ -72,6 +78,8 @@ function OneClickApplyContent() {
 
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [resumes, setResumes] = useState<Array<{ id: string; title: string; isMaster: boolean }>>([]);
+  const [loadingInputs, setLoadingInputs] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedJobId, setSelectedJobId] = useState(initialJobId);
   const [selectedResumeId, setSelectedResumeId] = useState("");
   const [tailorResume, setTailorResume] = useState(true);
@@ -86,26 +94,37 @@ function OneClickApplyContent() {
   const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
-    fetch("/api/jobs?limit=50")
-      .then((r) => r.json())
-      .then((d) => {
-        const list: JobSummary[] = d.jobs ?? [];
-        setJobs(list);
-        if (!selectedJobId && list[0]) {
-          setSelectedJobId(list[0].id);
-        }
-      })
-      .catch(() => {});
+    let active = true;
+    setLoadingInputs(true);
+    setLoadError(null);
 
-    fetch("/api/resumes")
-      .then((r) => r.json())
-      .then((d) => {
-        const list = d.resumes ?? [];
-        setResumes(list);
-        const master = list.find((r: { isMaster: boolean }) => r.isMaster);
+    Promise.all([
+      fetch("/api/jobs?limit=50").then((r) => (r.ok ? r.json() : Promise.reject(new Error("jobs")))),
+      fetch("/api/resumes").then((r) => (r.ok ? r.json() : Promise.reject(new Error("resumes")))),
+    ])
+      .then(([jobsData, resumesData]) => {
+        if (!active) return;
+        const jobList: JobSummary[] = jobsData.jobs ?? [];
+        setJobs(jobList);
+        if (!selectedJobId && jobList[0]) {
+          setSelectedJobId(jobList[0].id);
+        }
+        const resumeList = resumesData.resumes ?? [];
+        setResumes(resumeList);
+        const master = resumeList.find((r: { isMaster: boolean }) => r.isMaster);
         if (master && !selectedResumeId) setSelectedResumeId(master.id);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        setLoadError("Could not load jobs or resumes. Refresh the page to retry.");
+      })
+      .finally(() => {
+        if (active) setLoadingInputs(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [selectedJobId, selectedResumeId]);
 
   const handlePrepare = async (allowDuplicate = false) => {
@@ -226,12 +245,24 @@ function OneClickApplyContent() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="One-Click Apply"
         description="Prepare a complete, verified application pack in seconds—then review, autofill with the ApplyX Chrome Extension on supported portals, and confirm submission."
       />
+      </PageEnter>
 
-      <div className="grid gap-2.5 sm:grid-cols-4">
+      {loadError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-sm text-red-700 dark:text-red-300"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
         {[
           { step: "1", label: "Select Job & Resume", done: Boolean(selectedJobId) },
           { step: "2", label: "Generate Pack", done: Boolean(pack) },
@@ -240,20 +271,29 @@ function OneClickApplyContent() {
         ].map((item) => (
           <div
             key={item.step}
-            className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-xs"
+            className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs shadow-xs"
           >
             <span
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-semibold ${
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-semibold tabular-nums ${
                 item.done
                   ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                   : "bg-muted text-muted-foreground"
               }`}
             >
-              {item.step}
+              {item.done ? <Check className="h-3.5 w-3.5" /> : item.step}
             </span>
             <span className="font-medium text-foreground">{item.label}</span>
           </div>
         ))}
+      </div>
+
+      <div className="flex items-start gap-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs text-muted-foreground">
+        <Puzzle className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+        <p className="leading-relaxed">
+          <strong className="text-foreground">Human-in-the-loop extension workflow:</strong>{" "}
+          After generating a pack, copy the Extension Pack JSON or open the official job link to
+          assist supported portals. ApplyX never submits external applications automatically.
+        </p>
       </div>
 
       <AiConsentBanner />
@@ -304,8 +344,8 @@ function OneClickApplyContent() {
                 { value: "graduate-fresher", label: "Resume: Graduate / Fresher" },
               ]}
             />
-            <Button disabled={preparing || !selectedJobId} onClick={() => handlePrepare(false)}>
-              <Zap className="h-4 w-4" />
+            <Button disabled={preparing || loadingInputs || !selectedJobId} aria-busy={preparing} onClick={() => handlePrepare(false)}>
+              {preparing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
               {preparing ? "Preparing Pack..." : "APPLY NOW (Prepare Pack)"}
             </Button>
           </div>
@@ -572,7 +612,20 @@ function OneClickApplyContent() {
 
 export default function OneClickApplyPage() {
   return (
-    <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading...</div>}>
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-14 w-64" />
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+          </div>
+          <Skeleton className="h-40 w-full" />
+        </div>
+      }
+    >
       <OneClickApplyContent />
     </Suspense>
   );

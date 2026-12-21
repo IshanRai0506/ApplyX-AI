@@ -24,6 +24,8 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 :root {
@@ -86,6 +88,136 @@
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-ring;
   }
+}
+
+@keyframes applyx-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes applyx-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes applyx-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes applyx-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
+  }
+}
+
+@keyframes applyx-drawer-in {
+  from {
+    opacity: 0.92;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes applyx-drawer-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0.92;
+    transform: translateX(100%);
+  }
+}
+
+@keyframes applyx-sidebar-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes applyx-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes applyx-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.applyx-overlay[data-state="open"],
+.applyx-overlay-open {
+  animation: applyx-overlay-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.applyx-overlay[data-state="closed"] {
+  animation: applyx-overlay-out 140ms ease-in forwards;
+}
+
+.applyx-dialog[data-state="open"] {
+  animation: applyx-dialog-in 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.applyx-dialog[data-state="closed"] {
+  animation: applyx-dialog-out 140ms ease-in forwards;
+}
+
+.applyx-drawer[data-state="open"] {
+  animation: applyx-drawer-in 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.applyx-drawer[data-state="closed"] {
+  animation: applyx-drawer-out 180ms ease-in forwards;
+}
+
+.applyx-sidebar-in {
+  animation: applyx-sidebar-in 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.applyx-menu-in {
+  animation: applyx-menu-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.applyx-toast-in {
+  animation: applyx-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

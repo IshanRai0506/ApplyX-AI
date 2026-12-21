@@ -8,6 +8,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -15,11 +16,14 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { PageEnter } from "@/components/motion/page-enter";
 import { formatDateShort } from "@/lib/utils";
-import { CheckCircle2, Download, Eye, FileUp, Pencil, RefreshCw, Star, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Download, Eye, FileUp, Loader2, Pencil, RefreshCw, Star, Trash2 } from "lucide-react";
 
 interface ResumeItem {
   id: string;
@@ -38,12 +42,17 @@ interface ResumeItem {
 export default function ResumesPage() {
   const { toast } = useToast();
   const [resumes, setResumes] = useState<ResumeItem[]>([]);
+  const [loadingResumes, setLoadingResumes] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [reviewingResume, setReviewingResume] = useState<ResumeItem | null>(null);
   const [previewData, setPreviewData] = useState<{ resume: ResumeItem; signedUrl: string | null } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ResumeItem | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<ResumeItem | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
   const [replacingId, setReplacingId] = useState<string | null>(null);
@@ -73,10 +82,17 @@ export default function ResumesPage() {
   };
 
   const loadResumes = async () => {
-    const res = await fetch("/api/resumes");
-    if (res.ok) {
+    setLoadingResumes(true);
+    setLoadError(null);
+    try {
+      const res = await fetch("/api/resumes");
+      if (!res.ok) throw new Error("Failed to load resumes");
       const data = await res.json();
       setResumes(data.resumes ?? []);
+    } catch {
+      setLoadError("Could not load your resumes. Please try again.");
+    } finally {
+      setLoadingResumes(false);
     }
   };
 
@@ -168,17 +184,24 @@ export default function ResumesPage() {
     }
   };
 
-  const handleDelete = async (resume: ResumeItem) => {
-    const confirmed = window.confirm(
-      `Delete "${resume.title}"? This will permanently remove the original file from private storage.`
-    );
-    if (!confirmed) return;
-    const res = await fetch(`/api/resumes/${resume.id}`, { method: "DELETE" });
-    if (res.ok) {
-      toast({ title: "Resume deleted", variant: "success" });
-      await loadResumes();
-    } else {
-      toast({ title: "Could not delete resume", variant: "error" });
+  const handleDelete = (resume: ResumeItem) => {
+    setDeleteTarget(resume);
+  };
+
+  const confirmDeleteResume = async () => {
+    if (!deleteTarget || deletingId) return;
+    setDeletingId(deleteTarget.id);
+    try {
+      const res = await fetch(`/api/resumes/${deleteTarget.id}`, { method: "DELETE" });
+      if (res.ok) {
+        toast({ title: "Resume deleted", variant: "success" });
+        setDeleteTarget(null);
+        await loadResumes();
+      } else {
+        toast({ title: "Could not delete resume", variant: "error" });
+      }
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -210,11 +233,13 @@ export default function ResumesPage() {
   };
 
   const triggerReplace = (resume: ResumeItem) => {
-    const confirmed = window.confirm(
-      `Replace the file for "${resume.title}"? Your original file will be preserved if the upload fails.`
-    );
-    if (!confirmed) return;
-    replaceTargetIdRef.current = resume.id;
+    setReplaceTarget(resume);
+  };
+
+  const confirmReplaceResume = () => {
+    if (!replaceTarget) return;
+    replaceTargetIdRef.current = replaceTarget.id;
+    setReplaceTarget(null);
     replaceInputRef.current?.click();
   };
 
@@ -265,6 +290,7 @@ export default function ResumesPage() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="Resume Library"
         description="Upload PDF or DOCX resumes to private storage, review extracted fields, and verify them before saving to your profile."
@@ -282,6 +308,22 @@ export default function ResumesPage() {
           </>
         }
       />
+      </PageEnter>
+
+      {loadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-sm text-red-700 dark:text-red-300"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            {loadError}
+          </span>
+          <Button size="sm" variant="outline" onClick={loadResumes}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       <AiConsentBanner />
 
@@ -391,12 +433,19 @@ export default function ResumesPage() {
       )}
 
       <div className="grid gap-4 md:grid-cols-2">
-        {resumes.length === 0 ? (
-          <Card className="md:col-span-2">
-            <CardContent className="py-10 text-center text-sm text-muted-foreground">
-              No resumes uploaded yet. Upload your first PDF or DOCX above.
-            </CardContent>
-          </Card>
+        {loadingResumes ? (
+          <>
+            <Skeleton className="h-44 w-full" />
+            <Skeleton className="h-44 w-full" />
+          </>
+        ) : resumes.length === 0 ? (
+          <div className="md:col-span-2">
+            <EmptyState
+              icon={<FileUp className="h-5 w-5" />}
+              title="No resumes uploaded yet"
+              description="Upload your first PDF or DOCX resume above to extract fields and power AI tailoring."
+            />
+          </div>
         ) : (
           resumes.map((r) => (
             <Card key={r.id}>
@@ -484,6 +533,47 @@ export default function ResumesPage() {
           ))
         )}
       </div>
+
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && !deletingId && setDeleteTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete resume?</DialogTitle>
+            <DialogDescription>
+              Delete &ldquo;{deleteTarget?.title}&rdquo;? This permanently removes the original file
+              from private storage.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:space-x-0">
+            <Button type="button" variant="outline" disabled={Boolean(deletingId)} onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="destructive" disabled={Boolean(deletingId)} onClick={confirmDeleteResume}>
+              {deletingId ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              {deletingId ? "Deleting..." : "Delete Resume"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(replaceTarget)} onOpenChange={(open) => !open && setReplaceTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Replace resume file?</DialogTitle>
+            <DialogDescription>
+              Replace the file for &ldquo;{replaceTarget?.title}&rdquo;? Your original file is
+              preserved if the upload fails.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:space-x-0">
+            <Button type="button" variant="outline" onClick={() => setReplaceTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="button" onClick={confirmReplaceResume}>
+              Choose Replacement File
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={Boolean(previewData)} onOpenChange={(open) => !open && setPreviewData(null)}>
         <DialogContent className="max-h-[88vh] max-w-3xl overflow-y-auto">

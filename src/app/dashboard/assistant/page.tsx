@@ -9,7 +9,8 @@ import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { Copy, Wand2 } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { Copy, Loader2, Wand2 } from "lucide-react";
 
 const PRESET_QUESTIONS = [
   "Tell us about yourself.",
@@ -72,18 +73,20 @@ export default function AssistantPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
+      <PageEnter>
       <PageHeader
         title="Application Question Assistant"
         description="Prepare grounded answers to common application questions with tone and length controls."
       />
+      </PageEnter>
 
       {fallbackNotice && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
           {fallbackNotice}
         </div>
       )}
       {consentRequired && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200">
           <span>
             Accept <strong>External AI Processing Consent</strong> to send PII-redacted career
             details to Google Gemini, or draft locally without external AI.
@@ -156,19 +159,12 @@ export default function AssistantPage() {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <Button disabled={loading} onClick={() => runAction("GENERATE")}>
-              <Wand2 className="h-4 w-4" /> {loading ? "Working..." : "Generate Answer"}
+            <Button disabled={loading} aria-busy={loading} onClick={() => runAction("GENERATE")}>
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+              {loading ? "Working..." : "Generate Answer"}
             </Button>
-            {errorMsg && (
-            <div
-              role="alert"
-              className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300"
-            >
-              {errorMsg}
-            </div>
-          )}
 
-          {answer && (
+            {answer && (
               <>
                 <Button variant="outline" disabled={loading} onClick={() => runAction("SHORTEN")}>
                   Shorten

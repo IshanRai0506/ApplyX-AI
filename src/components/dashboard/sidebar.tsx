@@ -19,7 +19,6 @@ import {
   Moon,
   PenTool,
   Settings,
-  Sparkles,
   Sun,
   Target,
   UserCheck,
@@ -29,6 +28,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { BrandMark } from "@/components/ui/brand-mark";
 import { useTheme } from "@/components/theme-provider";
 import { useToast } from "@/components/ui/toast";
 import { performSignOut } from "@/lib/logout";
@@ -110,6 +110,59 @@ export function DashboardShell({
   const [collapsed, setCollapsed] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const signingOutRef = useRef(false);
+  const mobileToggleRef = useRef<HTMLButtonElement | null>(null);
+  const mobileDrawerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const getFocusables = () =>
+      Array.from(
+        mobileDrawerRef.current?.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        ) ?? []
+      ).filter((el) => el.offsetParent !== null);
+
+    getFocusables()[0]?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMobileOpen(false);
+        mobileToggleRef.current?.focus();
+        return;
+      }
+
+      if (event.key === "Tab") {
+        const focusables = getFocusables();
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (!first || !last) return;
+
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileOpen]);
 
   useEffect(() => {
     try {
@@ -199,9 +252,7 @@ export function DashboardShell({
       <div className="space-y-5">
         <div className={cn("flex items-center", isCompact ? "justify-center" : "justify-between px-2")}>
           <Link href="/dashboard" className="flex items-center gap-2.5 font-semibold tracking-tight">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs">
-              <Sparkles className="h-4 w-4" />
-            </span>
+            <BrandMark />
             {!isCompact && (
               <div className="flex flex-col">
                 <span className="text-sm font-semibold leading-none text-foreground">ApplyX AI</span>
@@ -343,19 +394,19 @@ export function DashboardShell({
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-card/90 px-4 backdrop-blur-md sm:px-6 lg:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <Button
+              ref={mobileToggleRef}
               variant="ghost"
               size="icon"
               onClick={() => setMobileOpen((prev) => !prev)}
               aria-label="Toggle sidebar menu"
               aria-expanded={mobileOpen}
+              aria-controls="mobile-dashboard-sidebar"
               className="lg:hidden"
             >
               {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </Button>
             <Link href="/dashboard" className="flex items-center gap-2 font-semibold lg:hidden">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <Sparkles className="h-3.5 w-3.5" />
-              </span>
+              <BrandMark size="sm" />
               <span className="text-sm">ApplyX AI</span>
             </Link>
             <div className="hidden items-center gap-2 text-sm lg:flex">
@@ -386,11 +437,35 @@ export function DashboardShell({
         {mobileOpen && (
           <div className="fixed inset-0 z-40 flex lg:hidden">
             <div
-              className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
-              onClick={() => setMobileOpen(false)}
+              className="applyx-overlay-open fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+              onClick={() => {
+                setMobileOpen(false);
+                mobileToggleRef.current?.focus();
+              }}
               aria-hidden="true"
             />
-            <aside className="relative z-50 h-full w-64 overflow-y-auto border-r border-border bg-card shadow-xl">
+            <aside
+              id="mobile-dashboard-sidebar"
+              ref={mobileDrawerRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Dashboard navigation menu"
+              className="applyx-sidebar-in relative z-50 h-full w-64 overflow-y-auto border-r border-border bg-card shadow-xl"
+            >
+              <div className="flex justify-end px-3 pt-3">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    mobileToggleRef.current?.focus();
+                  }}
+                  aria-label="Close navigation menu"
+                  className="h-8 w-8 text-muted-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
               {renderNavContent(false)}
             </aside>
           </div>

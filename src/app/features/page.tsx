@@ -4,6 +4,9 @@ import { Navbar } from "@/components/layout/navbar";
 import { Footer } from "@/components/layout/footer";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { PageEnter } from "@/components/motion/page-enter";
+import { StaggerGroup } from "@/components/motion/reveal";
 import {
   BarChart3,
   Briefcase,
@@ -76,18 +79,25 @@ export default function FeaturesPage() {
   return (
     <div className="flex min-h-screen flex-col">
       <Navbar />
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-16 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-2xl text-center">
-          <h1 className="text-4xl font-bold tracking-tight">Platform Features</h1>
-          <p className="mt-3 text-muted-foreground">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
+        <PageEnter className="mx-auto max-w-2xl text-center">
+          <Badge variant="outline" className="mb-3 border-primary/30 bg-primary/5 text-primary">
+            Platform Overview
+          </Badge>
+          <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">Platform Features</h1>
+          <p className="mt-3 leading-relaxed text-muted-foreground">
             Every tool in ApplyX AI is engineered to eliminate repetitive application work while
             keeping your facts accurate and your submissions under your control.
           </p>
-        </div>
+        </PageEnter>
 
-        <div className="mt-12 grid gap-6 md:grid-cols-2">
+        <StaggerGroup className="mt-12 grid gap-6 md:grid-cols-2">
           {FEATURES.map((f) => (
-            <Card key={f.title}>
+            <Card
+              key={f.title}
+              data-motion-item
+              className="transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+            >
               <CardHeader>
                 <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
                   <f.icon className="h-5 w-5" />
@@ -95,15 +105,18 @@ export default function FeaturesPage() {
                 <CardTitle>{f.title}</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-sm text-muted-foreground">{f.detail}</p>
+                <p className="text-sm leading-relaxed text-muted-foreground">{f.detail}</p>
               </CardContent>
             </Card>
           ))}
-        </div>
+        </StaggerGroup>
 
-        <div className="mt-12 text-center">
+        <div className="mt-12 flex flex-wrap items-center justify-center gap-3">
           <Button size="lg" asChild>
             <Link href="/register">Get Started Free</Link>
+          </Button>
+          <Button size="lg" variant="outline" asChild>
+            <Link href="/how-it-works">See How It Works</Link>
           </Button>
         </div>
       </main>

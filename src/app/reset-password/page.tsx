@@ -1,12 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { AlertCircle } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { AuthShell } from "@/components/auth/auth-shell";
 import { useToast } from "@/components/ui/toast";
 
 export default function ResetPasswordPage() {
@@ -40,36 +43,46 @@ export default function ResetPasswordPage() {
   };
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-muted/30 px-4 py-12">
-      <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle>Set a new password</CardTitle>
+    <AuthShell>
+      <Card className="w-full shadow-lg">
+        <CardHeader className="text-center">
+          <CardTitle className="text-2xl">Set a new password</CardTitle>
           <CardDescription>Choose a strong password for your ApplyX AI account.</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
           <form onSubmit={handleReset} className="space-y-4">
             {errorMsg && (
-              <p className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300">
-                {errorMsg}
-              </p>
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
             )}
             <div className="space-y-1.5">
-              <Label htmlFor="password">New Password</Label>
-              <Input
+              <Label htmlFor="password">New Password (min 8 characters)</Label>
+              <PasswordInput
                 id="password"
-                type="password"
+                autoComplete="new-password"
                 required
                 minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
               />
             </div>
-            <Button type="submit" className="w-full" disabled={loading}>
+            <Button type="submit" className="w-full" disabled={loading} aria-busy={loading}>
               {loading ? "Updating..." : "Update Password"}
             </Button>
           </form>
+          <div className="text-center text-xs">
+            <Link href="/login" className="font-medium text-primary hover:underline">
+              Back to Sign In
+            </Link>
+          </div>
         </CardContent>
       </Card>
-    </main>
+    </AuthShell>
   );
 }

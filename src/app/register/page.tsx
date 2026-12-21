@@ -7,9 +7,11 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getAuthCallbackUrl } from "@/lib/url";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
+import { AuthShell } from "@/components/auth/auth-shell";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
 
 const AUTH_TIMEOUT_MS = 15_000;
 
@@ -135,15 +137,9 @@ export default function RegisterPage() {
   };
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-muted/30 px-4 py-12">
-      <Card className="w-full max-w-md">
+    <AuthShell>
+      <Card className="w-full shadow-lg">
         <CardHeader className="text-center">
-          <Link href="/" className="mx-auto mb-3 flex items-center gap-2 font-semibold">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs">
-              <Sparkles className="h-4 w-4" />
-            </span>
-            <span className="text-lg">ApplyX AI</span>
-          </Link>
           <CardTitle className="text-2xl">Create your ApplyX AI account</CardTitle>
           <CardDescription>Start building your verified profile and tailored applications</CardDescription>
         </CardHeader>
@@ -199,9 +195,8 @@ export default function RegisterPage() {
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="password">Password (min 8 characters)</Label>
-                  <Input
+                  <PasswordInput
                     id="password"
-                    type="password"
                     autoComplete="new-password"
                     required
                     minLength={8}
@@ -253,6 +248,6 @@ export default function RegisterPage() {
           </p>
         </CardContent>
       </Card>
-    </main>
+    </AuthShell>
   );
 }

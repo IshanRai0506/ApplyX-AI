@@ -10,7 +10,9 @@ import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { RefreshCw, Sparkles, Target, Zap } from "lucide-react";
+import { PageEnter } from "@/components/motion/page-enter";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Loader2, RefreshCw, Sparkles, Target, Zap } from "lucide-react";
 
 interface CareerInsights {
   targetRoles: string[];
@@ -136,10 +138,12 @@ export default function MatchesPage() {
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title="Career Insights & Job Matching"
         description="Weighted compatibility scoring, Gemini AI match explanations, skill-gap analysis, and personalized job recommendations."
       />
+      </PageEnter>
 
       <AiConsentBanner />
 
@@ -154,15 +158,17 @@ export default function MatchesPage() {
                 : [{ value: "", label: "No jobs available — add a job first" }]
             }
           />
-          <Button onClick={handleCalculate} disabled={loading || !selectedJobId}>
-            <Target className="h-4 w-4" /> {loading ? "Calculating..." : "Analyze Compatibility"}
+          <Button onClick={handleCalculate} disabled={loading || !selectedJobId} aria-busy={loading}>
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Target className="h-4 w-4" />}
+            {loading ? "Calculating..." : "Analyze Compatibility"}
           </Button>
           <Button
             variant="outline"
             onClick={() => handleLoadCareerInsights(false)}
             disabled={insightsLoading}
+            aria-busy={insightsLoading}
           >
-            <Sparkles className="h-4 w-4" />
+            {insightsLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
             {insightsLoading ? "Analyzing..." : "Career & Job Recommendations"}
           </Button>
           {selectedJobId && (
@@ -176,7 +182,7 @@ export default function MatchesPage() {
       </Card>
 
       {matchNotice && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
           <span>{matchNotice}</span>
           <Button size="sm" variant="outline" onClick={handleCalculate} disabled={loading}>
             <RefreshCw className="h-3.5 w-3.5" /> Retry AI Match
@@ -185,7 +191,7 @@ export default function MatchesPage() {
       )}
 
       {insightsConsentRequired && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200">
           <span>
             Accept <strong>External AI Processing Consent</strong> to generate Gemini career &amp;
             job recommendations, or run locally.
@@ -212,9 +218,17 @@ export default function MatchesPage() {
       )}
 
       {insightsNotice && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
           {insightsNotice}
         </div>
+      )}
+
+      {!match && !insights && (
+        <EmptyState
+          icon={<Target className="h-5 w-5" />}
+          title="Ready to analyze your fit"
+          description="Choose a job above and click Analyze Compatibility, or generate personalized career recommendations from your verified profile."
+        />
       )}
 
       {insights && (

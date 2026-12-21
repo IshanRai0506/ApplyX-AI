@@ -8,8 +8,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Progress } from "@/components/ui/progress";
+import { BrandMark } from "@/components/ui/brand-mark";
+import { PageEnter } from "@/components/motion/page-enter";
 import { useToast } from "@/components/ui/toast";
-import { ArrowLeft, ArrowRight, CheckCircle2, SkipForward } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { AlertCircle, ArrowLeft, ArrowRight, Check, CheckCircle2, Loader2, SkipForward } from "lucide-react";
 
 const STEPS = [
   "Basic Info",
@@ -25,6 +28,7 @@ export default function OnboardingPage() {
   const { toast } = useToast();
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [stepError, setStepError] = useState<string | null>(null);
 
   // Step 0
   const [fullName, setFullName] = useState("");
@@ -60,7 +64,50 @@ export default function OnboardingPage() {
 
   const progress = Math.round(((step + 1) / STEPS.length) * 100);
 
+  const isValidOptionalUrl = (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) return true;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  };
+
+  const validateCurrentStep = (): string | null => {
+    if (step === 1) {
+      if (!isValidOptionalUrl(linkedinUrl)) {
+        return "Enter a valid LinkedIn URL starting with https:// or http://.";
+      }
+      if (!isValidOptionalUrl(githubUrl)) {
+        return "Enter a valid GitHub URL starting with https:// or http://.";
+      }
+      if (!isValidOptionalUrl(portfolioUrl)) {
+        return "Enter a valid Portfolio URL starting with https:// or http://.";
+      }
+    }
+    if (step === 2 && ((institution.trim() && !degree.trim()) || (!institution.trim() && degree.trim()))) {
+      return "Provide both Institution and Degree to save your education entry, or click Skip.";
+    }
+    if (step === 3 && ((company.trim() && !jobTitle.trim()) || (!company.trim() && jobTitle.trim()))) {
+      return "Provide both Company and Role / Title to save your experience entry, or click Skip.";
+    }
+    if (step === 4 && projectDesc.trim() && !projectName.trim()) {
+      return "Add a Featured Project Name to save your project description, or clear it.";
+    }
+    return null;
+  };
+
   const handleSaveStep = async (skip = false) => {
+    setStepError(null);
+    if (!skip) {
+      const validationMessage = validateCurrentStep();
+      if (validationMessage) {
+        setStepError(validationMessage);
+        return;
+      }
+    }
     setSaving(true);
     try {
       if (!skip) {
@@ -193,25 +240,75 @@ export default function OnboardingPage() {
   };
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center px-4 py-12">
-      <div className="mb-6">
-        <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-          <span>
-            Step {step + 1} of {STEPS.length}: {STEPS[step]}
+    <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center px-4 py-10 sm:py-12">
+      <div className="mb-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 font-semibold tracking-tight">
+            <BrandMark size="sm" />
+            <span className="text-sm text-foreground">ApplyX AI Setup</span>
+          </div>
+          <span className="text-xs font-medium tabular-nums text-muted-foreground">
+            Step {step + 1} of {STEPS.length} · {progress}%
           </span>
-          <span>{progress}%</span>
         </div>
-        <Progress value={progress} className="mt-2" />
+
+        <Progress value={progress} aria-label={`Onboarding progress: ${progress}%`} />
+
+        <nav aria-label="Onboarding steps" className="grid grid-cols-6 gap-1.5 sm:gap-2">
+          {STEPS.map((label, index) => {
+            const completed = index < step;
+            const current = index === step;
+            return (
+              <button
+                key={label}
+                type="button"
+                disabled={saving || index > step}
+                aria-current={current ? "step" : undefined}
+                aria-label={`Step ${index + 1}: ${label}`}
+                title={label}
+                onClick={() => {
+                  setStepError(null);
+                  setStep(index);
+                }}
+                className={cn(
+                  "flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  current
+                    ? "border-primary bg-primary/10 text-primary dark:bg-primary/20 dark:text-indigo-300"
+                    : completed
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+                    : "cursor-not-allowed border-border bg-muted/40 text-muted-foreground"
+                )}
+              >
+                {completed ? (
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <span className="tabular-nums">{index + 1}</span>
+                )}
+                <span className="hidden truncate sm:inline">{label.split(" ")[0]}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
-      <Card>
+      <PageEnter key={step}>
+      <Card className="shadow-md">
         <CardHeader>
-          <CardTitle>{STEPS[step]}</CardTitle>
+          <CardTitle className="text-xl">{STEPS[step]}</CardTitle>
           <CardDescription>
             Build your verified candidate profile. You can edit or skip optional sections anytime.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {stepError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{stepError}</span>
+            </div>
+          )}
           {step === 0 && (
             <>
               <div className="space-y-1.5">
@@ -433,7 +530,10 @@ export default function OnboardingPage() {
               type="button"
               variant="outline"
               disabled={step === 0 || saving}
-              onClick={() => setStep((s) => Math.max(0, s - 1))}
+              onClick={() => {
+                setStepError(null);
+                setStep((s) => Math.max(0, s - 1));
+              }}
             >
               <ArrowLeft className="h-4 w-4" /> Back
             </Button>
@@ -449,8 +549,17 @@ export default function OnboardingPage() {
                   <SkipForward className="h-4 w-4" /> Skip
                 </Button>
               )}
-              <Button type="button" disabled={saving} onClick={() => handleSaveStep(false)}>
-                {step === STEPS.length - 1 ? (
+              <Button
+                type="button"
+                disabled={saving}
+                aria-busy={saving}
+                onClick={() => handleSaveStep(false)}
+              >
+                {saving ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" /> Saving...
+                  </>
+                ) : step === STEPS.length - 1 ? (
                   <>
                     <CheckCircle2 className="h-4 w-4" /> Complete Setup
                   </>
@@ -464,6 +573,7 @@ export default function OnboardingPage() {
           </div>
         </CardContent>
       </Card>
+      </PageEnter>
     </main>
   );
 }

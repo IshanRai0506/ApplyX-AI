@@ -19,6 +19,8 @@ import { Footer } from "@/components/layout/footer";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { PageEnter } from "@/components/motion/page-enter";
+import { Reveal, StaggerGroup } from "@/components/motion/reveal";
 
 const CORE_FEATURES = [
   {
@@ -123,14 +125,18 @@ export default async function HomePage() {
       <main className="flex-1">
         {/* Hero Section */}
         <section className="relative overflow-hidden border-b border-border/60 bg-background py-16 sm:py-24">
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-3xl text-center">
-              <Badge variant="outline" className="mb-4 px-3 py-1 text-xs font-medium text-primary border-primary/30 bg-primary/5">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 -z-0 h-[420px] bg-[radial-gradient(ellipse_at_top,rgba(79,70,229,0.11),transparent_70%)] dark:bg-[radial-gradient(ellipse_at_top,rgba(99,102,241,0.18),transparent_70%)]"
+          />
+          <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <PageEnter className="mx-auto max-w-3xl text-center">
+              <Badge variant="outline" className="mb-4 border-primary/30 bg-primary/5 px-3 py-1 text-xs font-medium text-primary">
                 Your AI-Powered Career Copilot
               </Badge>
-              <h1 className="text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
+              <h1 className="text-4xl font-bold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
                 Apply Smarter.{" "}
-                <span className="text-primary">
+                <span className="bg-gradient-to-r from-indigo-600 to-blue-600 bg-clip-text text-transparent dark:from-indigo-400 dark:to-blue-400">
                   Get Hired Faster.
                 </span>
               </h1>
@@ -157,7 +163,7 @@ export default async function HomePage() {
                   <Link href="/features">Explore Features</Link>
                 </Button>
               </div>
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-6 text-xs text-muted-foreground">
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-muted-foreground">
                 <span className="flex items-center gap-1.5">
                   <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                   Zero fabricated experience
@@ -171,10 +177,10 @@ export default async function HomePage() {
                   Explicit approval before submission
                 </span>
               </div>
-            </div>
+            </PageEnter>
 
             {/* Genuine Product Dashboard Preview */}
-            <div className="mx-auto mt-14 max-w-5xl rounded-2xl border border-border bg-card p-3 shadow-xl sm:p-5">
+            <Reveal className="mx-auto mt-14 max-w-5xl rounded-2xl border border-border bg-card p-3 shadow-xl sm:p-5">
               <div className="flex items-center justify-between border-b border-border pb-3">
                 <div className="flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full bg-red-400" />
@@ -195,7 +201,7 @@ export default async function HomePage() {
                   <div className="mt-4 space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span>Compatibility Match</span>
-                      <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                      <span className="font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
                         86%
                       </span>
                     </div>
@@ -248,14 +254,14 @@ export default async function HomePage() {
                   </div>
                 </div>
               </div>
-            </div>
+            </Reveal>
           </div>
         </section>
 
         {/* Core Features */}
         <section className="py-16 sm:py-24">
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-2xl text-center">
+            <Reveal className="mx-auto max-w-2xl text-center">
               <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
                 Everything you need to run a disciplined job search
               </h2>
@@ -263,11 +269,15 @@ export default async function HomePage() {
                 Seven integrated modules built around one verified source of truth—your candidate
                 profile.
               </p>
-            </div>
+            </Reveal>
 
-            <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            <StaggerGroup className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {CORE_FEATURES.map((feature) => (
-                <Card key={feature.title} className="transition-shadow hover:shadow-md">
+                <Card
+                  key={feature.title}
+                  data-motion-item
+                  className="transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+                >
                   <CardHeader>
                     <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
                       <feature.icon className="h-5 w-5" />
@@ -275,56 +285,59 @@ export default async function HomePage() {
                     <CardTitle>{feature.title}</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <p className="text-sm text-muted-foreground">{feature.description}</p>
+                    <p className="text-sm leading-relaxed text-muted-foreground">
+                      {feature.description}
+                    </p>
                   </CardContent>
                 </Card>
               ))}
-            </div>
+            </StaggerGroup>
           </div>
         </section>
 
         {/* How It Works */}
         <section className="border-y border-border/60 bg-muted/40 py-16 sm:py-24">
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-2xl text-center">
+            <Reveal className="mx-auto max-w-2xl text-center">
               <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">How ApplyX AI works</h2>
               <p className="mt-3 text-muted-foreground">
                 A structured 6-step workflow that saves hours of repetitive work while keeping you in
                 full control.
               </p>
-            </div>
+            </Reveal>
 
-            <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            <StaggerGroup className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {HOW_IT_WORKS_STEPS.map((item) => (
                 <div
                   key={item.step}
-                  className="rounded-xl border border-border bg-card p-6 shadow-xs"
+                  data-motion-item
+                  className="rounded-xl border border-border bg-card p-6 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
                 >
-                  <span className="font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                  <span className="font-mono text-xs font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
                     STEP {item.step}
                   </span>
                   <h3 className="mt-2 text-base font-semibold">{item.title}</h3>
-                  <p className="mt-2 text-sm text-muted-foreground">{item.detail}</p>
+                  <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{item.detail}</p>
                 </div>
               ))}
-            </div>
+            </StaggerGroup>
           </div>
         </section>
 
         {/* Comparison Section */}
         <section className="py-16 sm:py-24">
           <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-            <div className="text-center">
+            <Reveal className="text-center">
               <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
                 Built for trust, not spam
               </h2>
               <p className="mt-3 text-muted-foreground">
                 How ApplyX AI compares to generic auto-apply bots and manual spreadsheets.
               </p>
-            </div>
+            </Reveal>
 
-            <div className="mt-10 overflow-x-auto rounded-xl border border-border bg-card">
-              <table className="w-full text-left text-sm">
+            <Reveal className="mt-10 overflow-x-auto rounded-xl border border-border bg-card shadow-xs">
+              <table className="w-full min-w-[640px] text-left text-sm">
                 <thead className="border-b border-border bg-muted/50">
                   <tr>
                     <th className="p-4 font-semibold">Capability</th>
@@ -362,13 +375,13 @@ export default async function HomePage() {
                   </tr>
                 </tbody>
               </table>
-            </div>
+            </Reveal>
           </div>
         </section>
 
         {/* Final CTA */}
-        <section className="border-t border-border bg-gradient-to-r from-indigo-600 to-blue-600 py-16 text-white">
-          <div className="mx-auto max-w-4xl px-4 text-center sm:px-6 lg:px-8">
+        <section className="border-t border-border bg-gradient-to-r from-indigo-600 to-blue-600 py-16 text-white sm:py-20">
+          <Reveal className="mx-auto max-w-4xl px-4 text-center sm:px-6 lg:px-8">
             <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
               Ready to streamline your next job search?
             </h2>
@@ -389,7 +402,7 @@ export default async function HomePage() {
                 <Link href="/pricing">View Pricing</Link>
               </Button>
             </div>
-          </div>
+          </Reveal>
         </section>
       </main>
 

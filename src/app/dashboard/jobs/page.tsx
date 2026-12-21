@@ -19,6 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { PageEnter } from "@/components/motion/page-enter";
 import { useToast } from "@/components/ui/toast";
 import {
   INDIA_CITIES,
@@ -41,13 +42,16 @@ import {
 } from "@/lib/jobs/filter-params";
 import { formatDateShort, isSafeHttpUrl } from "@/lib/utils";
 import {
+  AlertCircle,
   Bookmark,
   ExternalLink,
   Globe,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
   Target,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -134,8 +138,11 @@ function JobsPageContent() {
 
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(true);
+  const [jobsError, setJobsError] = useState<string | null>(null);
   const [discovery, setDiscovery] = useState<DiscoveryStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [savingJobId, setSavingJobId] = useState<string | null>(null);
+  const [matchingJobId, setMatchingJobId] = useState<string | null>(null);
 
   const [filters, setFilters] = useState<JobsFilterState>(() =>
     parseJobsFilterParams(searchParams)
@@ -229,6 +236,7 @@ function JobsPageContent() {
     const reqSeq = ++jobsRequestSeqRef.current;
 
     setLoadingJobs(true);
+    setJobsError(null);
     try {
       const params = buildJobsApiParams(filters);
 
@@ -249,6 +257,8 @@ function JobsPageContent() {
         setTotalJobs(data.pagination?.total ?? rawJobs.length);
         setTotalPages(data.pagination?.totalPages ?? 1);
         setIsCandidateWindowLimited(Boolean(data.pagination?.isCandidateWindowLimited));
+      } else {
+        setJobsError("Could not load jobs right now. Please try again.");
       }
       if (statusRes.ok) {
         const sData = await statusRes.json();
@@ -258,6 +268,9 @@ function JobsPageContent() {
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         return;
+      }
+      if (reqSeq === jobsRequestSeqRef.current) {
+        setJobsError("Network error while loading jobs. Check your connection and retry.");
       }
     } finally {
       if (reqSeq === jobsRequestSeqRef.current) {
@@ -276,11 +289,12 @@ function JobsPageContent() {
   useEffect(() => {
     return () => {
       jobsAbortRef.current?.abort();
+      discoveryAbortRef.current?.abort();
     };
   }, []);
 
   const handleRefreshDiscovery = async () => {
-    discoveryAbortRef.current?.abort();
+    if (refreshing || discoveryAbortRef.current) return;
     const controller = new AbortController();
     discoveryAbortRef.current = controller;
     const timeoutId = setTimeout(() => controller.abort(), 45_000);
@@ -306,7 +320,8 @@ function JobsPageContent() {
       if (err instanceof Error && err.name === "AbortError") {
         toast({
           title: "Discovery cancelled or timed out",
-          description: "Showing the latest jobs currently saved in your feed.",
+          description:
+            "The server-side refresh may continue in the background. Showing the latest saved jobs.",
           variant: "default",
         });
       } else {
@@ -320,8 +335,8 @@ function JobsPageContent() {
       clearTimeout(timeoutId);
       if (discoveryAbortRef.current === controller) {
         discoveryAbortRef.current = null;
+        setRefreshing(false);
       }
-      setRefreshing(false);
     }
   };
 
@@ -363,30 +378,81 @@ function JobsPageContent() {
   };
 
   const toggleSave = async (job: JobItem) => {
-    const res = await fetch("/api/jobs/save", {
-      method: job.isSaved ? "DELETE" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jobId: job.id }),
-    });
-    if (res.ok) {
-      await loadJobs();
+    if (savingJobId === job.id) return;
+    setSavingJobId(job.id);
+    try {
+      const res = await fetch("/api/jobs/save", {
+        method: job.isSaved ? "DELETE" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId: job.id }),
+      });
+      if (res.ok) {
+        toast({
+          title: job.isSaved ? "Removed from saved jobs" : "Saved to your shortlist",
+          variant: "success",
+        });
+        await loadJobs();
+      } else {
+        toast({ title: "Could not update saved job", variant: "error" });
+      }
+    } finally {
+      setSavingJobId(null);
     }
   };
 
   const runMatch = async (jobId: string) => {
-    const res = await fetch("/api/jobs/match", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jobId }),
-    });
-    if (res.ok) {
-      toast({ title: "Compatibility match calculated!", variant: "success" });
-      await loadJobs();
+    if (matchingJobId === jobId) return;
+    setMatchingJobId(jobId);
+    try {
+      const res = await fetch("/api/jobs/match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId }),
+      });
+      if (res.ok) {
+        toast({ title: "Compatibility match calculated!", variant: "success" });
+        await loadJobs();
+      } else {
+        toast({ title: "Could not calculate match", variant: "error" });
+      }
+    } finally {
+      setMatchingJobId(null);
     }
+  };
+
+  const hasActiveFilters = Boolean(
+    q.trim() ||
+      country ||
+      city ||
+      category ||
+      experienceBucket ||
+      remoteScope ||
+      workMode ||
+      employmentType ||
+      freshness !== "all" ||
+      techOnly ||
+      savedOnly
+  );
+
+  const clearAllFilters = () => {
+    updateFilters({
+      q: "",
+      country: "",
+      city: "",
+      category: "",
+      experienceBucket: "",
+      remoteScope: "",
+      workMode: "",
+      employmentType: "",
+      freshness: "all",
+      techOnly: false,
+      savedOnly: false,
+    });
   };
 
   return (
     <div className="space-y-6">
+      <PageEnter>
       <PageHeader
         title={savedOnly ? "Saved Jobs" : "Worldwide Job Discovery"}
         description={
@@ -411,6 +477,22 @@ function JobsPageContent() {
           </>
         }
       />
+      </PageEnter>
+
+      {jobsError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-sm text-red-700 dark:text-red-300"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            {jobsError}
+          </span>
+          <Button size="sm" variant="outline" onClick={loadJobs}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Discovery Status Banner */}
       {discovery && (
@@ -439,8 +521,14 @@ function JobsPageContent() {
               {discovery.latestRun &&
                 (discovery.latestRun.status === "FAILED" ||
                   discovery.latestRun.status === "PARTIAL") && (
-                  <Button size="sm" variant="outline" onClick={handleRefreshDiscovery}>
-                    Retry Discovery
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={refreshing}
+                    onClick={handleRefreshDiscovery}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                    {refreshing ? "Discovering..." : "Retry Discovery"}
                   </Button>
                 )}
             </div>
@@ -649,6 +737,14 @@ function JobsPageContent() {
               <Search className="h-4 w-4" /> Filter Jobs
             </Button>
           </div>
+          {hasActiveFilters && (
+            <div className="flex items-center justify-between border-t border-border pt-2.5 text-xs">
+              <span className="text-muted-foreground">Active filters applied</span>
+              <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={clearAllFilters}>
+                <X className="h-3.5 w-3.5" /> Clear filters
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -690,8 +786,14 @@ function JobsPageContent() {
                       Show All Jobs
                     </Button>
                   )}
-                  <Button size="sm" variant="outline" onClick={handleRefreshDiscovery}>
-                    <RefreshCw className="h-3.5 w-3.5" /> Refresh Jobs
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={refreshing}
+                    onClick={handleRefreshDiscovery}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                    {refreshing ? "Discovering..." : "Refresh Jobs"}
                   </Button>
                   <Button size="sm" onClick={() => setShowAdd(true)}>
                     <Plus className="h-3.5 w-3.5" /> Add Job
@@ -702,7 +804,7 @@ function JobsPageContent() {
           </div>
         ) : (
           jobs.map((job) => (
-            <Card key={job.id} className="transition-colors hover:border-primary/40">
+            <Card key={job.id} className="flex flex-col transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
               <CardHeader>
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -747,14 +849,16 @@ function JobsPageContent() {
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-3">
-                <p className="line-clamp-2 text-xs text-muted-foreground">{job.description}</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {job.skills.slice(0, 6).map((s) => (
-                    <Badge key={s} variant="outline">
-                      {s}
-                    </Badge>
-                  ))}
+              <CardContent className="flex flex-1 flex-col justify-between space-y-3">
+                <div className="space-y-3">
+                  <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{job.description}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {job.skills.slice(0, 6).map((s) => (
+                      <Badge key={s} variant="outline">
+                        {s}
+                      </Badge>
+                    ))}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-2">
                   <Button size="sm" asChild>
@@ -765,11 +869,30 @@ function JobsPageContent() {
                   <Button size="sm" variant="outline" onClick={() => setSelectedJob(job)}>
                     View Details
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => runMatch(job.id)}>
-                    <Target className="h-3.5 w-3.5" /> Match
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={matchingJobId === job.id}
+                    onClick={() => runMatch(job.id)}
+                  >
+                    {matchingJobId === job.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Target className="h-3.5 w-3.5" />
+                    )}
+                    {matchingJobId === job.id ? "Matching..." : "Match"}
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => toggleSave(job)}>
-                    <Bookmark className={`h-3.5 w-3.5 ${job.isSaved ? "fill-current" : ""}`} />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={savingJobId === job.id}
+                    onClick={() => toggleSave(job)}
+                  >
+                    {savingJobId === job.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Bookmark className={`h-3.5 w-3.5 ${job.isSaved ? "fill-current" : ""}`} />
+                    )}
                     {job.isSaved ? "Saved" : "Save"}
                   </Button>
                   {isSafeHttpUrl(job.applicationUrl) && job.applicationUrl ? (
