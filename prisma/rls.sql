@@ -121,7 +121,7 @@ CREATE POLICY discovery_runs_select_all ON public.discovery_runs
 --   SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
 ALTER TABLE public.discovery_locks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.discovery_locks FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.discovery_locks FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.discovery_locks FROM PUBLIC, anon, authenticated, service_role;
 
 -- Storage Bucket Setup (Private 'resumes' bucket)
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
