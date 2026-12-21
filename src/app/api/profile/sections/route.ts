@@ -11,6 +11,11 @@ import {
   skillInputSchema,
 } from "@/lib/validations/profile";
 
+const skillsAndProjectInputSchema = z.object({
+  skills: z.array(skillInputSchema).max(50).optional().default([]),
+  project: projectInputSchema.optional().nullable(),
+});
+
 const sectionRequestSchema = z.discriminatedUnion("section", [
   z.object({ section: z.literal("education"), data: educationInputSchema }),
   z.object({ section: z.literal("experience"), data: experienceInputSchema }),
@@ -18,6 +23,10 @@ const sectionRequestSchema = z.discriminatedUnion("section", [
   z.object({ section: z.literal("certification"), data: certificationInputSchema }),
   z.object({ section: z.literal("skill"), data: skillInputSchema }),
   z.object({ section: z.literal("preferences"), data: preferencesInputSchema }),
+  z.object({
+    section: z.literal("skills_and_project"),
+    data: skillsAndProjectInputSchema,
+  }),
 ]);
 
 const deleteSectionSchema = z.object({
@@ -38,8 +47,69 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const profile = await ensureUserProfile(auth.user);
   const userId = auth.user.id;
+
+  // Bulk atomic path for onboarding Step 5: 1 auth check + 1 DB transaction
+  // (profile lookup/create, deduplicated skill createMany, and optional project create).
+  if (parsed.data.section === "skills_and_project") {
+    const seen = new Set<string>();
+    const uniqueSkills = parsed.data.data.skills.filter((skill) => {
+      const key = skill.name.trim().toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const projectInput = parsed.data.data.project ?? null;
+
+    try {
+      const saved = await withUserDb(userId, async (tx) => {
+        let profile = await tx.profile.findUnique({
+          where: { userId },
+          select: { id: true },
+        });
+        if (!profile) {
+          profile = await tx.profile.create({
+            data: { userId, email: auth.user.email },
+            select: { id: true },
+          });
+        }
+
+        let skillsAdded = 0;
+        if (uniqueSkills.length > 0) {
+          const result = await tx.skill.createMany({
+            data: uniqueSkills.map((skill) => ({
+              ...skill,
+              userId,
+              profileId: profile.id,
+            })),
+            skipDuplicates: true,
+          });
+          skillsAdded = result.count;
+        }
+
+        const project = projectInput
+          ? await tx.project.create({
+              data: {
+                ...projectInput,
+                userId,
+                profileId: profile.id,
+              },
+            })
+          : null;
+
+        return { skillsAdded, project };
+      });
+
+      return NextResponse.json({ item: saved }, { status: 201 });
+    } catch {
+      return NextResponse.json(
+        { error: "Could not save skills and project right now. Please try again." },
+        { status: 500 }
+      );
+    }
+  }
+
+  const profile = await ensureUserProfile(auth.user);
 
   const created = await withUserDb(userId, async (tx) => {
     switch (parsed.data.section) {
