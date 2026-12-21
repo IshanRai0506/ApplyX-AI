@@ -20,7 +20,7 @@ vi.mock("@/lib/env", async (importOriginal) => {
   };
 });
 
-import { GET } from "@/app/api/cron/daily-discovery/route";
+import { GET, maxDuration } from "@/app/api/cron/daily-discovery/route";
 import { DiscoveryAlreadyRunningError } from "@/services/discovery/engine";
 
 describe("Stage 7E-F1 — daily-discovery CRON_SECRET constant-time auth", () => {
@@ -69,6 +69,10 @@ describe("Stage 7E-F1 — daily-discovery CRON_SECRET constant-time auth", () =>
     expect(mockRunWorldwideDiscovery).not.toHaveBeenCalled();
   });
 
+  it("exports Vercel Fluid Compute maxDuration=300 for the daily cron route", () => {
+    expect(maxDuration).toBe(300);
+  });
+
   it("returns 200 and runs cron discovery when Authorization matches exactly", async () => {
     process.env.CRON_SECRET = "test-cron-secret-value-123456";
     mockRunWorldwideDiscovery.mockResolvedValueOnce({
@@ -87,7 +91,10 @@ describe("Stage 7E-F1 — daily-discovery CRON_SECRET constant-time auth", () =>
     const json = await res.json();
     expect(json.ok).toBe(true);
     expect(json.summary.runId).toBe("run-1");
-    expect(mockRunWorldwideDiscovery).toHaveBeenCalledWith({ triggeredBy: "CRON" });
+    expect(mockRunWorldwideDiscovery).toHaveBeenCalledWith({
+      triggeredBy: "CRON",
+      maxDurationMs: 240_000,
+    });
   });
 
   it("returns 409 for typed overlap-lock conflict without leaking internals", async () => {

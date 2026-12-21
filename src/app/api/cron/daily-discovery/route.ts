@@ -6,6 +6,8 @@ import {
   runWorldwideDiscovery,
 } from "@/services/discovery/engine";
 
+export const maxDuration = 300;
+
 function safeSecretEquals(actual: string | null, expected: string): boolean {
   if (!actual) return false;
   const actualDigest = createHash("sha256").update(actual).digest();
@@ -28,7 +30,10 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const summary = await runWorldwideDiscovery({ triggeredBy: "CRON" });
+    const summary = await runWorldwideDiscovery({
+      triggeredBy: "CRON",
+      maxDurationMs: 240_000,
+    });
 
     if (summary.status === "FAILED") {
       return NextResponse.json(

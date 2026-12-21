@@ -6,6 +6,8 @@ import {
   runWorldwideDiscovery,
 } from "@/services/discovery/engine";
 
+export const maxDuration = 120;
+
 export async function POST() {
   const auth = await requireApiUser();
   if (auth.errorResponse) return auth.errorResponse;
@@ -25,6 +27,7 @@ export async function POST() {
     const summary = await runWorldwideDiscovery({
       triggeredBy: "MANUAL",
       targetUserId: auth.user.id,
+      maxDurationMs: 75_000,
     });
     return NextResponse.json({ summary });
   } catch (err) {
