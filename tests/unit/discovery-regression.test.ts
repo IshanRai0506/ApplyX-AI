@@ -280,15 +280,17 @@ describe("Extension manifest & security boundaries", () => {
       host_permissions: string[];
     };
 
-    expect(manifest.permissions).toEqual(["activeTab", "storage"]);
+    expect(manifest.permissions).toEqual(["activeTab"]);
+    expect(manifest.permissions).not.toContain("storage");
     expect(manifest.host_permissions).not.toContain("<all_urls>");
+    expect(manifest.host_permissions).not.toContain("http://localhost:3000/*");
     expect(manifest.host_permissions).toEqual([
       "https://boards.greenhouse.io/*",
+      "https://job-boards.greenhouse.io/*",
       "https://jobs.lever.co/*",
       "https://jobs.ashbyhq.com/*",
       "https://apply.workable.com/*",
       "https://apply-x-ai.vercel.app/*",
-      "http://localhost:3000/*",
     ]);
   });
 });
