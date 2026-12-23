@@ -18,6 +18,7 @@ import {
   MessageSquareText,
   Moon,
   PenTool,
+  Puzzle,
   Settings,
   Sun,
   Target,
@@ -55,6 +56,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/dashboard/jobs", label: "Discover Jobs", icon: Briefcase },
       { href: "/dashboard/jobs?saved=true", label: "Saved Jobs", icon: Bookmark, matchQuery: "saved=true" },
       { href: "/dashboard/one-click-apply", label: "One-Click Apply", icon: Zap },
+      { href: "/dashboard/extension", label: "Browser Extension", icon: Puzzle },
     ],
   },
   {
