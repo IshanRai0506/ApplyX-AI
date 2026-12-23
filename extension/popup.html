@@ -2,59 +2,623 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ApplyX AI Copilot</title>
     <style>
-      body { font-family: system-ui, -apple-system, sans-serif; width: 350px; padding: 14px; margin: 0; color: #0f172a; background: #fff; }
-      h1 { font-size: 15px; margin: 0 0 4px; color: #4f46e5; }
-      .sub { font-size: 11px; color: #475569; margin: 0 0 10px; }
-      .box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 10px; font-size: 12px; background: #f8fafc; }
-      .row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-      select, textarea { width: 100%; font-size: 11px; padding: 7px; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 7px; margin-top: 4px; background: #fff; }
-      textarea { height: 70px; }
-      button { width: 100%; margin-top: 8px; padding: 9px; border: 0; border-radius: 8px; background: #4f46e5; color: #fff; font-weight: 600; cursor: pointer; font-size: 12px; }
-      button.secondary { background: #e2e8f0; color: #0f172a; margin-top: 6px; }
-      button:disabled { opacity: 0.55; cursor: not-allowed; }
-      #status { margin-top: 8px; font-size: 12px; color: #0f172a; line-height: 1.4; }
-      .badge { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: #e0e7ff; color: #3730a3; }
-      .warn { background: #fef3c7; color: #92400e; }
-      a { color: #4f46e5; text-decoration: none; font-weight: 600; }
+      :root {
+        color-scheme: dark;
+        --bg: #090d16;
+        --card: #0f1624;
+        --surface: #161f32;
+        --surface-hover: #1c2840;
+        --border: #1e293b;
+        --border-subtle: rgba(148, 163, 184, 0.14);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --subtle: #64748b;
+        --primary: #6366f1;
+        --primary-hover: #818cf8;
+        --ok-bg: rgba(16, 185, 129, 0.11);
+        --ok-fg: #6ee7b7;
+        --ok-bd: rgba(16, 185, 129, 0.3);
+        --warn-bg: rgba(245, 158, 11, 0.11);
+        --warn-fg: #fcd34d;
+        --warn-bd: rgba(245, 158, 11, 0.3);
+        --err-bg: rgba(239, 68, 68, 0.11);
+        --err-fg: #fca5a5;
+        --err-bd: rgba(239, 68, 68, 0.3);
+        --info-bg: rgba(99, 102, 241, 0.12);
+        --info-fg: #c7d2fe;
+        --info-bd: rgba(99, 102, 241, 0.3);
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        width: 380px;
+        margin: 0;
+        padding: 0;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+        color: var(--text);
+        background: var(--bg);
+        font-size: 12.5px;
+        line-height: 1.45;
+      }
+
+      .app {
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* Top brand header */
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 13px 16px;
+        border-bottom: 1px solid var(--border);
+        background: var(--card);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .brand-mark {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #4f46e5, #2563eb);
+        color: #ffffff;
+        flex-shrink: 0;
+      }
+
+      .brand-title {
+        font-size: 13.5px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.15;
+      }
+
+      .brand-sub {
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .icon-btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        text-decoration: none;
+        transition: background-color 140ms ease, color 140ms ease;
+      }
+
+      .icon-btn:hover:not(:disabled) {
+        background: var(--surface);
+        color: var(--text);
+      }
+
+      .icon-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      /* Main content stack */
+      .content {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 14px 16px;
+      }
+
+      .section {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 11px 12px;
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .conn-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--subtle);
+        flex-shrink: 0;
+      }
+
+      .dot.online { background: #10b981; }
+      .dot.offline { background: #f59e0b; }
+
+      .conn-label {
+        font-size: 12px;
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .conn-sub {
+        font-size: 10.5px;
+        color: var(--muted);
+        margin-top: 1px;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+        flex-shrink: 0;
+        background: var(--info-bg);
+        color: var(--info-fg);
+        border: 1px solid var(--info-bd);
+      }
+
+      .badge.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+      .badge.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+
+      /* Current page context */
+      .site-host {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .site-title {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* Form controls */
+      .field + .field {
+        margin-top: 10px;
+      }
+
+      label {
+        display: block;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        margin-bottom: 5px;
+      }
+
+      select, textarea {
+        width: 100%;
+        font-family: inherit;
+        font-size: 12px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        outline: none;
+        transition: border-color 140ms ease;
+      }
+
+      select:hover, textarea:hover {
+        border-color: #334155;
+      }
+
+      textarea {
+        height: 68px;
+        resize: vertical;
+        margin-top: 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10.5px;
+      }
+
+      .resume-chip {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 7px;
+        padding: 6px 8px;
+        border-radius: 7px;
+        background: var(--surface);
+        border: 1px solid var(--border-subtle);
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .resume-chip strong {
+        color: var(--text);
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* Buttons */
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        width: 100%;
+        height: 38px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 9px;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        transition: background-color 150ms ease, opacity 150ms ease;
+      }
+
+      .btn-primary {
+        background: var(--primary);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--primary-hover);
+      }
+
+      .btn-secondary {
+        height: 32px;
+        margin-top: 6px;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        font-size: 11.5px;
+      }
+
+      .btn-secondary:hover:not(:disabled) {
+        background: var(--surface-hover);
+      }
+
+      .btn:disabled {
+        opacity: 0.48;
+        cursor: not-allowed;
+      }
+
+      .auth-actions {
+        display: none;
+        margin-top: 10px;
+      }
+
+      .spinner {
+        width: 14px;
+        height: 14px;
+        border: 2px solid rgba(255, 255, 255, 0.35);
+        border-top-color: #ffffff;
+        border-radius: 999px;
+        animation: applyx-spin 0.7s linear infinite;
+      }
+
+      @keyframes applyx-spin {
+        to { transform: rotate(360deg); }
+      }
+
+      /* Alert banners */
+      .alert {
+        display: none;
+        padding: 9px 11px;
+        border-radius: 9px;
+        font-size: 11.5px;
+        line-height: 1.4;
+        border: 1px solid var(--border);
+      }
+
+      .alert.show { display: block; }
+      .alert.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+      .alert.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+      .alert.error { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+
+      /* Expandable autofill summary */
+      .summary-card {
+        display: none;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+
+      .summary-card.show { display: block; }
+
+      .summary-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .summary-group {
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .summary-group:last-child {
+        border-bottom: 0;
+      }
+
+      .summary-group summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 12px;
+        cursor: pointer;
+        list-style: none;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--text);
+        user-select: none;
+        transition: background-color 120ms ease;
+      }
+
+      .summary-group summary::-webkit-details-marker { display: none; }
+      .summary-group summary:hover { background: var(--surface); }
+
+      .summary-count {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: var(--surface);
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .summary-count.ok { background: var(--ok-bg); color: var(--ok-fg); }
+      .summary-count.neutral { background: rgba(148, 163, 184, 0.14); color: var(--text); }
+      .summary-count.warn { background: var(--warn-bg); color: var(--warn-fg); }
+      .summary-count.review { background: rgba(99, 102, 241, 0.16); color: #c7d2fe; }
+
+      .summary-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 12px;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--text);
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .summary-row:last-child {
+        border-bottom: 0;
+      }
+
+      .summary-note {
+        padding: 9px 12px;
+        border-top: 1px solid var(--border-subtle);
+        font-size: 11px;
+        line-height: 1.45;
+        color: var(--muted);
+      }
+
+      .badge.review {
+        background: rgba(99, 102, 241, 0.16);
+        color: #c7d2fe;
+        border-color: rgba(99, 102, 241, 0.35);
+      }
+
+      .summary-list {
+        margin: 0;
+        padding: 0 12px 9px 26px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .summary-list li {
+        margin-top: 2px;
+      }
+
+      .resume-reminder {
+        padding: 9px 12px;
+        background: var(--warn-bg);
+        color: var(--warn-fg);
+        font-size: 11px;
+        line-height: 1.4;
+      }
+
+      .manual-json {
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .manual-json summary {
+        cursor: pointer;
+        padding: 2px 0;
+        user-select: none;
+      }
+
+      /* Footer */
+      .footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 16px 12px;
+        border-top: 1px solid var(--border);
+        background: var(--card);
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+
+      .footer a {
+        color: #a5b4fc;
+        text-decoration: none;
+        font-weight: 500;
+      }
+
+      .footer a:hover { text-decoration: underline; }
+
+      :focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
     </style>
   </head>
   <body>
-    <div class="row">
-      <h1>ApplyX AI Copilot</h1>
-      <span id="portalBadge" class="badge">Checking tab...</span>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+            </svg>
+          </span>
+          <div>
+            <div class="brand-title">ApplyX AI</div>
+            <div class="brand-sub">Application Copilot</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="refreshBtn" type="button" class="icon-btn" aria-label="Refresh connection" title="Refresh account & packs">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
+            </svg>
+          </button>
+          <a href="https://apply-x-ai.vercel.app/dashboard/settings" target="_blank" rel="noopener noreferrer" class="icon-btn" aria-label="Open ApplyX settings" title="Settings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09c-.658.003-1.25.396-1.51 1z"/>
+            </svg>
+          </a>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- Account state -->
+        <section class="section" aria-label="Account connection">
+          <div class="row">
+            <div class="conn-wrap">
+              <span id="connDot" class="dot" aria-hidden="true"></span>
+              <div style="min-width:0;">
+                <div id="connStatus" class="conn-label">Connecting to ApplyX AI...</div>
+                <div id="connSub" class="conn-sub">Checking authenticated session</div>
+              </div>
+            </div>
+          </div>
+          <div id="authPrompt" class="auth-actions">
+            <a id="loginLink" class="btn btn-primary" href="https://apply-x-ai.vercel.app/login" target="_blank" rel="noopener noreferrer">
+              Sign in to ApplyX AI
+            </a>
+            <button id="retryConnBtn" type="button" class="btn btn-secondary">Retry Connection</button>
+          </div>
+        </section>
+
+        <!-- Current website & ATS indicator -->
+        <section class="section" aria-label="Current page">
+          <div class="row">
+            <div style="min-width:0;">
+              <div id="siteHost" class="site-host">Checking active tab...</div>
+              <div id="siteTitle" class="site-title">Detecting supported ATS portal</div>
+            </div>
+            <span id="portalBadge" class="badge">Checking</span>
+          </div>
+        </section>
+
+        <!-- Application pack & reference resume selectors -->
+        <section id="packControls" class="section" style="display:none;" aria-label="Application context">
+          <div class="field">
+            <label for="packSelect">Application Pack</label>
+            <select id="packSelect"></select>
+          </div>
+          <div class="field">
+            <label for="resumeSelect">Reference Resume</label>
+            <select id="resumeSelect"></select>
+            <div id="resumeChip" class="resume-chip" style="display:none;">
+              <span>Selected:</span>
+              <strong id="resumeChipName"></strong>
+            </div>
+          </div>
+        </section>
+
+        <details class="manual-json">
+          <summary>Paste Application Pack JSON manually</summary>
+          <textarea id="packJson" placeholder='{"applicationId":"...","candidate":{...}}'></textarea>
+        </details>
+
+        <!-- Primary action -->
+        <button id="fillBtn" type="button" class="btn btn-primary" disabled>
+          <span id="fillBtnText">Autofill Application</span>
+        </button>
+
+        <!-- Inline status / error / warning -->
+        <div id="alertBox" class="alert" role="status" aria-live="polite"></div>
+
+        <!-- Compact expandable completion summary -->
+        <section id="summaryCard" class="summary-card" aria-label="Autofill summary">
+          <div class="summary-head">
+            <span id="summaryHeadline">Autofill Summary</span>
+            <span id="summaryBadge" class="badge ok">Done</span>
+          </div>
+          <div id="summaryGroups"></div>
+          <div id="summaryNote" class="summary-note" style="display:none;"></div>
+          <div id="resumeReminder" class="resume-reminder" style="display:none;"></div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>Never auto-submits</span>
+        <a href="https://apply-x-ai.vercel.app/dashboard/one-click-apply" target="_blank" rel="noopener noreferrer">
+          Open Dashboard ↗
+        </a>
+      </footer>
     </div>
-    <p class="sub">Human-in-the-loop autofill. Review all fields before submitting.</p>
 
-    <div class="box">
-      <div class="row">
-        <span id="connStatus">Connecting to ApplyX AI...</span>
-        <select id="originSelect" aria-label="ApplyX Environment" style="width:auto;margin:0;padding:3px 6px;">
-          <option value="https://apply-x-ai.vercel.app">Production</option>
-          <option value="http://localhost:3000">Localhost</option>
-        </select>
-      </div>
-      <div id="authPrompt" style="display:none;margin-top:6px;">
-        <a id="loginLink" href="https://apply-x-ai.vercel.app/login" target="_blank" rel="noopener noreferrer">Sign in to ApplyX AI</a>
-        <button id="retryConnBtn" type="button" class="secondary">Retry Connection</button>
-      </div>
-    </div>
-
-    <div id="packControls" style="display:none;" class="box">
-      <label for="packSelect" style="font-weight:600;">Prepared Application Pack</label>
-      <select id="packSelect"></select>
-      <label for="resumeSelect" style="display:block;font-weight:600;margin-top:8px;">Selected Resume</label>
-      <select id="resumeSelect"></select>
-    </div>
-
-    <details style="margin-bottom:8px;font-size:11px;">
-      <summary style="cursor:pointer;color:#475569;">Or paste Application Pack JSON manually</summary>
-      <textarea id="packJson" placeholder='{"applicationId":"...","candidate":{...}}'></textarea>
-    </details>
-
-    <button id="fillBtn" type="button">Fill Supported Fields</button>
-    <div id="status" role="status" aria-live="polite"></div>
     <script src="popup.js"></script>
   </body>
 </html>

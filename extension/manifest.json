@@ -1,28 +1,39 @@
 {
   "manifest_version": 3,
   "name": "ApplyX AI — Assisted Application Copilot",
-  "version": "0.2.0",
-  "description": "Connects securely to your ApplyX AI account to assist with filling supported ATS application forms (Greenhouse, Lever, Ashby, Workable). Never submits without your explicit approval.",
-  "permissions": ["activeTab", "storage"],
+  "version": "0.3.0",
+  "description": "Assist with filling Greenhouse, Lever, Ashby, and Workable job forms from your ApplyX AI account. Never auto-submits.",
+  "permissions": ["activeTab"],
   "host_permissions": [
     "https://boards.greenhouse.io/*",
+    "https://job-boards.greenhouse.io/*",
     "https://jobs.lever.co/*",
     "https://jobs.ashbyhq.com/*",
     "https://apply.workable.com/*",
-    "https://apply-x-ai.vercel.app/*",
-    "http://localhost:3000/*"
+    "https://apply-x-ai.vercel.app/*"
   ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "background": {
     "service_worker": "background.js"
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "ApplyX AI Copilot"
+    "default_title": "ApplyX AI Copilot",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
   "content_scripts": [
     {
       "matches": [
         "https://boards.greenhouse.io/*",
+        "https://job-boards.greenhouse.io/*",
         "https://jobs.lever.co/*",
         "https://jobs.ashbyhq.com/*",
         "https://apply.workable.com/*"
