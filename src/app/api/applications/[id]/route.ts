@@ -83,6 +83,26 @@ export async function PATCH(
       }
     }
 
+    if (parsed.data.resumeVersionId) {
+      const rv = await tx.resumeVersion.findFirst({
+        where: { id: parsed.data.resumeVersionId, userId: auth.user.id },
+        select: { id: true },
+      });
+      if (!rv) {
+        return { invalidTransition: "Referenced resume version not found." };
+      }
+    }
+
+    if (parsed.data.coverLetterId) {
+      const cl = await tx.coverLetter.findFirst({
+        where: { id: parsed.data.coverLetterId, userId: auth.user.id },
+        select: { id: true },
+      });
+      if (!cl) {
+        return { invalidTransition: "Referenced cover letter not found." };
+      }
+    }
+
     const updated = await tx.application.update({
       where: { id: existing.id },
       data: {

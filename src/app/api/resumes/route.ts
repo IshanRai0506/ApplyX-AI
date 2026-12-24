@@ -6,6 +6,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { checkRateLimit } from "@/lib/rate-limit";
 import {
   extractResumeText,
+  MAX_RESUME_FILE_BYTES,
   parseResumeLocally,
   parseResumeWithAi,
   validateResumeFile,
@@ -55,6 +56,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Resume file is required." }, { status: 400 });
   }
 
+  if (file.size === 0) {
+    return NextResponse.json({ error: "Uploaded file is empty." }, { status: 400 });
+  }
+  if (file.size > MAX_RESUME_FILE_BYTES) {
+    return NextResponse.json({ error: "File size exceeds the 10 MB limit." }, { status: 413 });
+  }
+
   const arrayBuffer = await file.arrayBuffer();
   const buffer = Buffer.from(arrayBuffer);
 
@@ -63,11 +71,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: validation.error }, { status: 400 });
   }
 
+  const canonicalMimeType =
+    validation.fileType === "pdf"
+      ? "application/pdf"
+      : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+
   const existingDuplicate = await withUserDb(auth.user.id, (tx) =>
     tx.resume.findFirst({
       where: {
         userId: auth.user.id,
-        fileName: file.name,
+        fileName: safeFileName,
         fileSizeBytes: buffer.length,
       },
       select: { id: true, title: true },
@@ -85,7 +99,6 @@ export async function POST(request: NextRequest) {
   }
 
   const profile = await ensureUserProfile(auth.user);
-  const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
   const storagePath = `${auth.user.id}/${Date.now()}-${safeFileName}`;
 
   // Upload to private Supabase Storage bucket if configured
@@ -95,7 +108,7 @@ export async function POST(request: NextRequest) {
     const { error: uploadError } = await admin.storage
       .from("resumes")
       .upload(storagePath, buffer, {
-        contentType: file.type,
+        contentType: canonicalMimeType,
         upsert: false,
       });
 
@@ -157,25 +170,38 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  const resume = await withUserDb(auth.user.id, (tx) =>
-    tx.resume.create({
-      data: {
-        userId: auth.user.id,
-        profileId: profile.id,
-        title: titleInput || file.name.replace(/\.(pdf|docx)$/i, ""),
-        fileName: safeFileName,
-        fileMimeType: file.type,
-        fileSizeBytes: buffer.byteLength,
-        storagePath: storedPath,
-        extractedText: extractedText || null,
-        parsedData: parsedData ? (parsedData as object) : undefined,
-        isVerified: false,
-        ocrUsed: false,
-        parseStatus,
-        parseError,
-      },
-    })
-  );
+  let resume;
+  try {
+    resume = await withUserDb(auth.user.id, (tx) =>
+      tx.resume.create({
+        data: {
+          userId: auth.user.id,
+          profileId: profile.id,
+          title: titleInput || file.name.replace(/\.(pdf|docx)$/i, ""),
+          fileName: safeFileName,
+          fileMimeType: canonicalMimeType,
+          fileSizeBytes: buffer.byteLength,
+          storagePath: storedPath,
+          extractedText: extractedText || null,
+          parsedData: parsedData ? (parsedData as object) : undefined,
+          isVerified: false,
+          ocrUsed: false,
+          parseStatus,
+          parseError,
+        },
+      })
+    );
+  } catch (err) {
+    // Clean up newly uploaded private file so failed DB inserts never leave orphans
+    if (admin && storedPath) {
+      await admin.storage.from("resumes").remove([storedPath]).catch(() => {});
+    }
+    logger.error("Resume DB create failed", {
+      userId: auth.user.id,
+      error: err instanceof Error ? err.message : "Unknown",
+    });
+    return NextResponse.json({ error: "Failed to save resume record." }, { status: 500 });
+  }
 
   return NextResponse.json(
     {

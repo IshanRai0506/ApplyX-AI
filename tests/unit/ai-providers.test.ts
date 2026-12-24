@@ -107,7 +107,11 @@ describe("Gemini-only AI client", () => {
     expect(result.data.greeting).toBe("hello gemini");
     expect(result.totalTokens).toBe(15);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("generativelanguage.googleapis.com");
+    const calledUrl = String(fetchMock.mock.calls[0]?.[0]);
+    const calledInit = fetchMock.mock.calls[0]?.[1] as { headers?: Record<string, string> };
+    expect(calledUrl).toContain("generativelanguage.googleapis.com");
+    expect(calledUrl).not.toContain("key=");
+    expect(calledInit?.headers?.["x-goog-api-key"]).toBe("gemini-fake-test-key-000");
   });
 
   it("does not fall back to OpenAI or Groq on Gemini 401, malformed JSON, or timeout", async () => {

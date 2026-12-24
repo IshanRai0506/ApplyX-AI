@@ -342,10 +342,15 @@ model Job {
   postedAt         DateTime?
   deadlineAt       DateTime?
   expiresAt        DateTime?
-  lastVerifiedAt   DateTime?
-  isExpired        Boolean         @default(false)
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
+  lastVerifiedAt       DateTime?
+  isExpired            Boolean         @default(false)
+  remoteScope          String?
+  jobCategory          String?
+  isTechRole           Boolean         @default(true)
+  indiaEligibilityTier Int             @default(4)
+  experienceBuckets    String[]        @default([])
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
 
   analyses         JobAnalysis[]
   matches          JobMatch[]
@@ -358,6 +363,11 @@ model Job {
   @@unique([source, sourceId])
   @@index([userId])
   @@index([isPublic, isExpired])
+  @@index([isPublic, isExpired, remoteScope])
+  @@index([isPublic, isExpired, jobCategory])
+  @@index([isPublic, isExpired, isTechRole])
+  @@index([isPublic, isExpired, indiaEligibilityTier, postedAt(sort: Desc), id])
+  @@index([experienceBuckets], type: Gin)
   @@index([title])
   @@index([company])
   @@index([country])

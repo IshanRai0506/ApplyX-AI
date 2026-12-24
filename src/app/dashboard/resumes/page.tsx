@@ -23,7 +23,7 @@ import { AiConsentBanner } from "@/components/ai/ai-consent-banner";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { PageEnter } from "@/components/motion/page-enter";
 import { formatDateShort } from "@/lib/utils";
-import { AlertCircle, CheckCircle2, Download, Eye, FileUp, Loader2, Pencil, RefreshCw, Star, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Download, ExternalLink, Eye, FileUp, Loader2, Pencil, RefreshCw, Star, Trash2 } from "lucide-react";
 
 interface ResumeItem {
   id: string;
@@ -50,6 +50,11 @@ export default function ResumesPage() {
   const [title, setTitle] = useState("");
   const [reviewingResume, setReviewingResume] = useState<ResumeItem | null>(null);
   const [previewData, setPreviewData] = useState<{ resume: ResumeItem; signedUrl: string | null } | null>(null);
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewBlobUrlRef = useRef<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ResumeItem | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [replaceTarget, setReplaceTarget] = useState<ResumeItem | null>(null);
@@ -205,14 +210,97 @@ export default function ResumesPage() {
     }
   };
 
-  const handlePreview = async (resume: ResumeItem) => {
-    const res = await fetch(`/api/resumes/${resume.id}`);
-    if (!res.ok) {
-      toast({ title: "Could not load preview", variant: "error" });
-      return;
+  const revokePreviewBlob = () => {
+    if (previewBlobUrlRef.current) {
+      URL.revokeObjectURL(previewBlobUrlRef.current);
+      previewBlobUrlRef.current = null;
     }
-    const data = await res.json();
-    setPreviewData({ resume: data.resume ?? resume, signedUrl: data.signedUrl ?? null });
+    setPreviewBlobUrl(null);
+  };
+
+  const closePreview = () => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    revokePreviewBlob();
+    setPreviewLoading(false);
+    setPreviewError(null);
+    setPreviewData(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      previewAbortRef.current?.abort();
+      if (previewBlobUrlRef.current) {
+        URL.revokeObjectURL(previewBlobUrlRef.current);
+        previewBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handlePreview = async (resume: ResumeItem) => {
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+
+    revokePreviewBlob();
+    setPreviewError(null);
+    setPreviewLoading(true);
+    setPreviewData({ resume, signedUrl: null });
+
+    try {
+      const res = await fetch(`/api/resumes/${resume.id}`, { signal: controller.signal });
+      if (!res.ok) {
+        setPreviewError("Could not load resume metadata. Please try again.");
+        return;
+      }
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+
+      const resolvedResume: ResumeItem = data.resume ?? resume;
+      const signedUrl: string | null = data.signedUrl ?? null;
+      setPreviewData({ resume: resolvedResume, signedUrl });
+
+      const isPdf =
+        resolvedResume.fileMimeType === "application/pdf" ||
+        resolvedResume.fileName?.toLowerCase().endsWith(".pdf");
+
+      if (isPdf) {
+        const fileRes = await fetch(`/api/resumes/${resolvedResume.id}/file`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        if (!fileRes.ok) {
+          const errPayload = await fileRes.json().catch(() => null);
+          setPreviewError(
+            typeof errPayload?.error === "string"
+              ? errPayload.error
+              : "Could not load the PDF preview. You can still download or open the file."
+          );
+          return;
+        }
+
+        const blob = await fileRes.blob();
+        if (controller.signal.aborted) return;
+
+        if (blob.size === 0 || (blob.type && !blob.type.includes("pdf"))) {
+          setPreviewError("The stored file could not be verified as a valid PDF.");
+          return;
+        }
+
+        const objectUrl = URL.createObjectURL(blob);
+        previewBlobUrlRef.current = objectUrl;
+        setPreviewBlobUrl(objectUrl);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      setPreviewError("Network error while loading the preview. Please try again.");
+    } finally {
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
+        setPreviewLoading(false);
+      }
+    }
   };
 
   const handleRenameSubmit = async (id: string) => {
@@ -575,30 +663,97 @@ export default function ResumesPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={Boolean(previewData)} onOpenChange={(open) => !open && setPreviewData(null)}>
-        <DialogContent className="max-h-[88vh] max-w-3xl overflow-y-auto">
+      <Dialog open={Boolean(previewData)} onOpenChange={(open) => !open && closePreview()}>
+        <DialogContent className="flex h-[88vh] max-h-[88vh] w-[90vw] max-w-[1200px] flex-col gap-0 overflow-hidden p-0">
           {previewData && (
             <>
-              <DialogHeader>
-                <DialogTitle>{previewData.resume.title}</DialogTitle>
-                <DialogDescription>
-                  {previewData.resume.fileName} • {previewData.resume.parseStatus}
-                </DialogDescription>
-              </DialogHeader>
-              {previewData.signedUrl &&
-              (previewData.resume.fileMimeType === "application/pdf" ||
-                previewData.resume.fileName?.toLowerCase().endsWith(".pdf")) ? (
-                <iframe
-                  title="Resume PDF Preview"
-                  src={previewData.signedUrl}
-                  className="h-[60vh] w-full rounded-lg border border-border"
-                />
-              ) : (
-                <div className="max-h-[55vh] overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-muted/30 p-4 text-xs leading-relaxed">
-                  {previewData.resume.extractedText ||
-                    "No extracted text preview available. Use Download to open the original file."}
+              <DialogHeader className="shrink-0 border-b border-border bg-card px-4 py-3.5 pr-12 sm:px-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <DialogTitle className="truncate text-base">
+                      {previewData.resume.title}
+                    </DialogTitle>
+                    <DialogDescription className="truncate text-xs">
+                      {previewData.resume.fileName} • {previewData.resume.parseStatus}
+                    </DialogDescription>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Button size="sm" variant="outline" asChild>
+                      <a
+                        href={`/api/resumes/${previewData.resume.id}/file`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" /> Open in New Tab
+                      </a>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleDownload(previewData.resume.id)}
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download
+                    </Button>
+                  </div>
                 </div>
-              )}
+              </DialogHeader>
+
+              <div className="min-h-0 flex-1 overflow-hidden bg-muted/30">
+                {previewData.resume.fileMimeType === "application/pdf" ||
+                previewData.resume.fileName?.toLowerCase().endsWith(".pdf") ? (
+                  previewLoading ? (
+                    <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+                      <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                      <span>Loading PDF preview...</span>
+                    </div>
+                  ) : previewError ? (
+                    <div
+                      role="alert"
+                      className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
+                    >
+                      <AlertCircle className="h-6 w-6 text-red-600 dark:text-red-400" />
+                      <div className="space-y-1">
+                        <p className="text-sm font-medium text-foreground">Preview unavailable</p>
+                        <p className="max-w-md text-xs text-muted-foreground">{previewError}</p>
+                      </div>
+                      <div className="flex flex-wrap justify-center gap-2 pt-1">
+                        <Button size="sm" variant="outline" asChild>
+                          <a
+                            href={`/api/resumes/${previewData.resume.id}/file`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> Open in New Tab
+                          </a>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleDownload(previewData.resume.id)}
+                        >
+                          <Download className="h-3.5 w-3.5" /> Download PDF
+                        </Button>
+                      </div>
+                    </div>
+                  ) : previewBlobUrl ? (
+                    <iframe
+                      title={`Resume PDF Preview — ${previewData.resume.title}`}
+                      src={previewBlobUrl}
+                      className="h-full w-full border-0 bg-white"
+                    />
+                  ) : (
+                    <div className="h-full overflow-y-auto whitespace-pre-wrap p-6 text-xs leading-relaxed text-muted-foreground">
+                      {previewData.resume.extractedText ||
+                        "No preview available. Use Open in New Tab or Download to view this file."}
+                    </div>
+                  )
+                ) : (
+                  <div className="h-full overflow-y-auto whitespace-pre-wrap p-6 text-xs leading-relaxed text-foreground">
+                    {previewData.resume.extractedText ||
+                      "No extracted text preview available. Use Download to open the original file."}
+                  </div>
+                )}
+              </div>
             </>
           )}
         </DialogContent>

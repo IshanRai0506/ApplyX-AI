@@ -20,6 +20,7 @@ const cspDirectives = [
   `img-src 'self' data: blob: ${supabaseOrigin} https://lh3.googleusercontent.com`,
   "font-src 'self' data:",
   `connect-src 'self' ${supabaseOrigin} wss://*.supabase.co`,
+  "frame-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

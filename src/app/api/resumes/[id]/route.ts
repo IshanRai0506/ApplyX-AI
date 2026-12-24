@@ -32,7 +32,11 @@ export async function GET(
   }
 
   let signedUrl: string | null = null;
-  if (resume.storagePath) {
+  if (
+    resume.storagePath &&
+    resume.storagePath.startsWith(`${auth.user.id}/`) &&
+    !resume.storagePath.includes("..")
+  ) {
     const admin = createSupabaseAdminClient();
     if (admin) {
       // Short-lived 60-second signed URL for private bucket access
@@ -107,24 +111,30 @@ export async function DELETE(
     return NextResponse.json({ error: "Invalid resume ID" }, { status: 400 });
   }
 
-  const resume = await withUserDb(auth.user.id, (tx) =>
-    tx.resume.findFirst({ where: { id, userId: auth.user.id } })
-  );
+  const resume = await withUserDb(auth.user.id, async (tx) => {
+    const existing = await tx.resume.findFirst({
+      where: { id, userId: auth.user.id },
+    });
+    if (!existing) return null;
+    await tx.resume.deleteMany({ where: { id: existing.id, userId: auth.user.id } });
+    return existing;
+  });
 
   if (!resume) {
     return NextResponse.json({ error: "Resume not found" }, { status: 404 });
   }
 
-  if (resume.storagePath) {
+  // Only remove the private storage object after the DB record is deleted
+  if (
+    resume.storagePath &&
+    resume.storagePath.startsWith(`${auth.user.id}/`) &&
+    !resume.storagePath.includes("..")
+  ) {
     const admin = createSupabaseAdminClient();
     if (admin) {
-      await admin.storage.from("resumes").remove([resume.storagePath]);
+      await admin.storage.from("resumes").remove([resume.storagePath]).catch(() => {});
     }
   }
-
-  await withUserDb(auth.user.id, (tx) =>
-    tx.resume.deleteMany({ where: { id: resume.id, userId: auth.user.id } })
-  );
 
   return NextResponse.json({ deleted: true });
 }

@@ -113,11 +113,14 @@ const geminiAdapter: AiProviderAdapter = {
     for (const model of candidateModels) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model
-      )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY!)}`;
+      )}:generateContent`;
 
       const response = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": env.GEMINI_API_KEY!,
+        },
         signal,
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },

@@ -34,6 +34,13 @@ export function getCanonicalAppUrl(fallbackOrigin?: string): string {
 
 export function getAuthCallbackUrl(nextPath: string, fallbackOrigin?: string): string {
   const base = getCanonicalAppUrl(fallbackOrigin);
-  const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/dashboard";
+  const safeNext =
+    nextPath.startsWith("/") &&
+    !nextPath.startsWith("//") &&
+    !nextPath.startsWith("/\\") &&
+    !nextPath.includes("\r") &&
+    !nextPath.includes("\n")
+      ? nextPath
+      : "/dashboard";
   return `${base}/api/auth/callback?next=${encodeURIComponent(safeNext)}`;
 }

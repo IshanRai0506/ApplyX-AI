@@ -9,6 +9,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { AiNotConfiguredError } from "@/services/ai/client";
 import {
   extractResumeText,
+  MAX_RESUME_FILE_BYTES,
   parseResumeLocally,
   parseResumeWithAi,
   validateResumeFile,
@@ -46,6 +47,12 @@ export async function POST(
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Replacement resume file is required." }, { status: 400 });
   }
+  if (file.size === 0) {
+    return NextResponse.json({ error: "Uploaded file is empty." }, { status: 400 });
+  }
+  if (file.size > MAX_RESUME_FILE_BYTES) {
+    return NextResponse.json({ error: "File size exceeds the 10 MB limit." }, { status: 413 });
+  }
 
   const buffer = Buffer.from(await file.arrayBuffer());
   const validation = validateResumeFile(file.name, file.type, buffer);
@@ -53,6 +60,10 @@ export async function POST(
     return NextResponse.json({ error: validation.error }, { status: 400 });
   }
 
+  const canonicalMimeType =
+    validation.fileType === "pdf"
+      ? "application/pdf"
+      : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
   const newStoragePath = `${auth.user.id}/${Date.now()}-${safeFileName}`;
   const admin = createSupabaseAdminClient();
@@ -63,7 +74,7 @@ export async function POST(
     const { error: uploadError } = await admin.storage
       .from("resumes")
       .upload(newStoragePath, buffer, {
-        contentType: file.type || "application/octet-stream",
+        contentType: canonicalMimeType,
         upsert: false,
       });
 
@@ -128,11 +139,7 @@ export async function POST(
         where: { id: existing.id },
         data: {
           fileName: safeFileName,
-          fileMimeType:
-            file.type ||
-            (validation.fileType === "pdf"
-              ? "application/pdf"
-              : "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+          fileMimeType: canonicalMimeType,
           fileSizeBytes: buffer.byteLength,
           storagePath: storedPath,
           extractedText: extractedText || null,

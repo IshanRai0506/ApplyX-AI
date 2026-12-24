@@ -10,28 +10,55 @@ export interface RateLimitResult {
 }
 
 // Local in-memory fallback when Upstash Redis is not configured in dev/test
+const MAX_MEMORY_ENTRIES = 10_000;
 const memoryStore = new Map<string, { count: number; resetAt: number }>();
 
-let upstashRatelimit: Ratelimit | null = null;
+let upstashRedis: Redis | null = null;
+const upstashLimiters = new Map<string, Ratelimit>();
 
 function getUpstashRatelimit(requests: number, windowSeconds: number): Ratelimit | null {
   const env = getEnv();
   if (!env.UPSTASH_REDIS_REST_URL || !env.UPSTASH_REDIS_REST_TOKEN) {
     return null;
   }
-  if (!upstashRatelimit) {
-    const redis = new Redis({
+  if (!upstashRedis) {
+    upstashRedis = new Redis({
       url: env.UPSTASH_REDIS_REST_URL,
       token: env.UPSTASH_REDIS_REST_TOKEN,
     });
-    upstashRatelimit = new Ratelimit({
-      redis,
-      limiter: Ratelimit.slidingWindow(requests, `${windowSeconds} s`),
-      analytics: true,
-      prefix: "applyx_rl",
-    });
   }
-  return upstashRatelimit;
+  const cacheKey = `${requests}:${windowSeconds}`;
+  const existing = upstashLimiters.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+  const created = new Ratelimit({
+    redis: upstashRedis,
+    limiter: Ratelimit.slidingWindow(requests, `${windowSeconds} s`),
+    analytics: true,
+    prefix: `applyx_rl_${requests}_${windowSeconds}`,
+  });
+  upstashLimiters.set(cacheKey, created);
+  return created;
+}
+
+function pruneMemoryStore(now: number) {
+  if (memoryStore.size <= MAX_MEMORY_ENTRIES) return;
+  for (const [key, entry] of memoryStore) {
+    if (entry.resetAt <= now) {
+      memoryStore.delete(key);
+    }
+  }
+  // If still oversized with active entries, evict oldest inserted keys
+  if (memoryStore.size > MAX_MEMORY_ENTRIES) {
+    const excess = memoryStore.size - MAX_MEMORY_ENTRIES;
+    let removed = 0;
+    for (const key of memoryStore.keys()) {
+      memoryStore.delete(key);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
 }
 
 export async function checkRateLimit(
@@ -57,6 +84,7 @@ export async function checkRateLimit(
   }
 
   const now = Date.now();
+  pruneMemoryStore(now);
   const entry = memoryStore.get(identifier);
   if (!entry || entry.resetAt <= now) {
     const resetAt = now + windowSeconds * 1000;

@@ -203,11 +203,12 @@ describe("Stage 7C — Experience buckets & GET /api/jobs India eligibility filt
       },
     ];
 
+    const findManyMock = vi.fn().mockResolvedValue(mockJobs.slice(0, 2));
     mockWithUserDb.mockImplementation(async (_uid, fn) =>
       fn({
         job: {
-          findMany: vi.fn().mockResolvedValue(mockJobs),
-          count: vi.fn().mockResolvedValue(mockJobs.length),
+          findMany: findManyMock,
+          count: vi.fn().mockResolvedValue(2),
         },
         savedJob: { findMany: vi.fn().mockResolvedValue([]) },
         jobMatch: {
@@ -224,6 +225,10 @@ describe("Stage 7C — Experience buckets & GET /api/jobs India eligibility filt
       new NextRequest("http://localhost/api/jobs?country=India&sort=best_match")
     );
     expect(res.status).toBe(200);
+    const andConds =
+      (findManyMock.mock.calls[0]?.[0]?.where as { AND?: Array<Record<string, unknown>> })?.AND ??
+      [];
+    expect(andConds).toContainEqual({ indiaEligibilityTier: { lte: 2 } });
     const json = await res.json();
     expect(json.jobs.map((j: { id: string }) => j.id)).toEqual([
       "job-india-onsite",

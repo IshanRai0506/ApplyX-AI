@@ -54,13 +54,26 @@ export function getEnv(): ServerEnv {
   });
 
   if (!parsed.success) {
-    // Return safe defaults during static build if env vars are not yet populated
+    // Preserve valid variables even if an unrelated optional URL/number is malformed
+    const safeUrl = (val: string | undefined) => {
+      if (!val) return undefined;
+      return z.string().url().safeParse(val).success ? val : undefined;
+    };
     cachedEnv = {
-      GEMINI_MODEL: "gemini-3.1-flash-lite-preview",
+      DATABASE_URL: process.env.DATABASE_URL || undefined,
+      DIRECT_URL: process.env.DIRECT_URL || undefined,
+      NEXT_PUBLIC_SUPABASE_URL: safeUrl(process.env.NEXT_PUBLIC_SUPABASE_URL),
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || undefined,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || undefined,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY || undefined,
+      GEMINI_MODEL: process.env.GEMINI_MODEL || "gemini-3.1-flash-lite-preview",
       AI_PROVIDER: "gemini",
       AI_DAILY_REQUEST_LIMIT: 50,
       AI_DAILY_TOKEN_LIMIT: 100000,
-      NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+      UPSTASH_REDIS_REST_URL: safeUrl(process.env.UPSTASH_REDIS_REST_URL),
+      UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN || undefined,
+      CRON_SECRET: process.env.CRON_SECRET || undefined,
+      NEXT_PUBLIC_APP_URL: safeUrl(process.env.NEXT_PUBLIC_APP_URL) ?? "http://localhost:3000",
     };
     return cachedEnv;
   }

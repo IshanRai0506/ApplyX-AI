@@ -92,11 +92,19 @@ export async function middleware(request: NextRequest) {
   const isAuthPage = AUTH_PAGE_PATHS.some((path) => pathname === path);
   if (isAuthPage && user) {
     const rawNext = request.nextUrl.searchParams.get("next");
-    const safeNext =
-      rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
-        ? rawNext
-        : "/dashboard";
-    const targetUrl = new URL(safeNext, request.url);
+    const requestOrigin = new URL(request.url).origin;
+    const isSafeRelative =
+      Boolean(rawNext) &&
+      rawNext!.startsWith("/") &&
+      !rawNext!.startsWith("//") &&
+      !rawNext!.startsWith("/\\") &&
+      !rawNext!.includes("\r") &&
+      !rawNext!.includes("\n");
+    const candidateUrl = new URL(isSafeRelative ? rawNext! : "/dashboard", request.url);
+    const targetUrl =
+      candidateUrl.origin === requestOrigin
+        ? candidateUrl
+        : new URL("/dashboard", request.url);
     return NextResponse.redirect(targetUrl);
   }
 

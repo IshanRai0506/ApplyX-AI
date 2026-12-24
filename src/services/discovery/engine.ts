@@ -19,6 +19,7 @@ import {
   normalizeApplicationUrl,
   normalizeJobTitle,
 } from "@/lib/jobs/normalization";
+import { computeJobFilterMetadata } from "@/lib/jobs/location-and-category";
 import {
   calculatePreparedJobMatch,
   prepareCandidateMatchProfile,
@@ -850,6 +851,8 @@ export async function runWorldwideDiscovery(
       isExpired: boolean;
       description?: string;
       experienceLevel?: string;
+      jobCategory?: string;
+      experienceBuckets?: string[];
       salaryRange?: string;
       salaryMin?: number | null;
       salaryMax?: number | null;
@@ -927,6 +930,17 @@ export async function runWorldwideDiscovery(
         } else {
           delete mergedData.experienceLevel;
         }
+        const enrichedMeta = computeJobFilterMetadata({
+          title: plan.currentTitle,
+          description: plan.cleanIncoming,
+          location: plan.job.location,
+          country: plan.job.country,
+          workMode: plan.job.workMode,
+          employmentType: plan.job.employmentType,
+          experienceLevel: upgradedExperience ?? plan.job.experienceLevel,
+        });
+        mergedData.jobCategory = enrichedMeta.jobCategory;
+        mergedData.experienceBuckets = enrichedMeta.experienceBuckets;
       }
     }
 
@@ -1058,6 +1072,15 @@ export async function runWorldwideDiscovery(
 
       const { job, sourceKey, canonicalKey, urlTitleKey, sameSourceId } = op;
       const hasIncomingDescription = (job.description ?? "").trim().length > 0;
+      const filterMeta = computeJobFilterMetadata({
+        title: job.title,
+        description: job.description,
+        location: job.location,
+        country: job.country,
+        workMode: job.workMode,
+        employmentType: job.employmentType,
+        experienceLevel: job.experienceLevel,
+      });
 
       const persisted = await runFencedDbWrite(lease, (tx) =>
         tx.job.upsert({
@@ -1085,6 +1108,11 @@ export async function runWorldwideDiscovery(
             expiresAt: job.expiresAt,
             lastVerifiedAt: runNow,
             isExpired: false,
+            remoteScope: filterMeta.remoteScope,
+            jobCategory: filterMeta.jobCategory,
+            isTechRole: filterMeta.isTechRole,
+            indiaEligibilityTier: filterMeta.indiaEligibilityTier,
+            experienceBuckets: filterMeta.experienceBuckets,
           },
           create: {
             userId: null,
@@ -1112,6 +1140,11 @@ export async function runWorldwideDiscovery(
             postedAt: job.postedAt,
             expiresAt: job.expiresAt,
             lastVerifiedAt: runNow,
+            remoteScope: filterMeta.remoteScope,
+            jobCategory: filterMeta.jobCategory,
+            isTechRole: filterMeta.isTechRole,
+            indiaEligibilityTier: filterMeta.indiaEligibilityTier,
+            experienceBuckets: filterMeta.experienceBuckets,
           },
         })
       );

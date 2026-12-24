@@ -220,6 +220,78 @@ export function isUnrelatedNonTechRole(title: string): boolean {
   return nonTech && !hasTech;
 }
 
+export const ALL_EXPERIENCE_BUCKETS: readonly ExperienceBucket[] = [
+  "INTERNSHIP",
+  "FRESHER",
+  "0_1",
+  "1_2",
+  "2_3",
+  "3_5",
+  "5_PLUS",
+] as const;
+
+export interface JobFilterMetadata {
+  remoteScope: RemoteScope;
+  jobCategory: JobCategoryId;
+  isTechRole: boolean;
+  indiaEligibilityTier: number;
+  experienceBuckets: ExperienceBucket[];
+}
+
+/**
+ * Deterministically computes indexed discovery filter columns for a Job row.
+ * Shared across migration backfill, discovery ingestion, and manual job creation
+ * so PostgreSQL queries match the historical in-memory filter semantics identically.
+ */
+export function computeJobFilterMetadata(job: {
+  title: string;
+  description?: string | null;
+  location?: string | null;
+  country?: string | null;
+  workMode?: string | null;
+  employmentType?: string | null;
+  experienceLevel?: string | null;
+}): JobFilterMetadata {
+  const description = job.description ?? "";
+  const employmentType = job.employmentType ?? "FULL_TIME";
+  const locInfo = classifyJobLocation(
+    job.location || job.country,
+    job.workMode === "REMOTE"
+  );
+  const indiaEligibilityTier =
+    locInfo.remoteScope === "ONSITE_OR_HYBRID" && locInfo.country === "India"
+      ? 0
+      : locInfo.remoteScope === "INDIA_REMOTE"
+      ? 1
+      : locInfo.remoteScope === "WORLDWIDE"
+      ? 2
+      : locInfo.remoteScope === "REMOTE_UNKNOWN"
+      ? 3
+      : 4;
+
+  const jobCategory = inferJobCategory(job.title, description, employmentType);
+  const isTechRole = !isUnrelatedNonTechRole(job.title);
+  const experienceBuckets = ALL_EXPERIENCE_BUCKETS.filter((bucket) =>
+    matchesExperienceBucket(
+      {
+        experienceLevel: job.experienceLevel ?? null,
+        employmentType,
+        title: job.title,
+        description,
+      },
+      bucket
+    )
+  );
+
+  return {
+    remoteScope: locInfo.remoteScope,
+    jobCategory,
+    isTechRole,
+    indiaEligibilityTier,
+    experienceBuckets,
+  };
+}
+
 export function matchesExperienceBucket(
   job: { experienceLevel: string | null; employmentType: string; title: string; description: string },
   bucket: ExperienceBucket
