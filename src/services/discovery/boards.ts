@@ -19,11 +19,22 @@ const BOARD_IDENTIFIER_REGEX = /^[a-zA-Z0-9_-]+$/;
  * environment-configured only.
  */
 export const CURATED_ATS_BOARDS: Record<AtsBoardProvider, readonly string[]> = {
-  greenhouse: ["groww", "razorpaysoftwareprivatelimited", "enterpret", "scopely"],
-  lever: ["meesho", "cred"],
+  greenhouse: [
+    "groww",
+    "razorpaysoftwareprivatelimited",
+    "enterpret",
+    "scopely",
+    "mongodb",
+    "zscaler",
+    "databricks",
+    "stripe",
+    "rubrik",
+    "druva",
+  ],
+  lever: ["meesho", "cred", "paytm", "hevodata", "zeta"],
   ashby: ["aiprise", "commure"],
   workable: ["apna", "youtrip", "fortanix"],
-  smartrecruiters: [],
+  smartrecruiters: ["Freshworks"],
 };
 
 function sanitizeBoardList(tokens: readonly string[]): string[] {

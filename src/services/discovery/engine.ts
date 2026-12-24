@@ -28,6 +28,10 @@ import {
 import { remotiveAdapter } from "./adapters/remotive";
 import { arbeitnowAdapter } from "./adapters/arbeitnow";
 import { remoteOkAdapter } from "./adapters/remoteok";
+import { himalayasAdapter } from "./adapters/himalayas";
+import { jobicyAdapter } from "./adapters/jobicy";
+import { weWorkRemotelyAdapter } from "./adapters/weworkremotely";
+import { adzunaIndiaAdapter } from "./adapters/adzuna-india";
 import {
   ashbyAdapter,
   greenhouseAdapter,
@@ -319,6 +323,10 @@ const DEFAULT_ADAPTERS: JobSourceAdapter[] = [
   remotiveAdapter,
   arbeitnowAdapter,
   remoteOkAdapter,
+  himalayasAdapter,
+  jobicyAdapter,
+  weWorkRemotelyAdapter,
+  adzunaIndiaAdapter,
   greenhouseAdapter,
   leverAdapter,
   ashbyAdapter,

@@ -15,22 +15,34 @@ describe("Stage 7D-D — Curated ATS Board Registry (getConfiguredBoards)", () =
     delete process.env.SMARTRECRUITERS_BOARDS;
   });
 
-  it("returns curated defaults for greenhouse, lever, ashby, workable and [] for smartrecruiters when envValue is undefined", () => {
+  it("returns curated defaults for greenhouse, lever, ashby, workable, and smartrecruiters when envValue is undefined", () => {
     expect(getConfiguredBoards("greenhouse", undefined)).toEqual([
       "groww",
       "razorpaysoftwareprivatelimited",
       "enterpret",
       "scopely",
+      "mongodb",
+      "zscaler",
+      "databricks",
+      "stripe",
+      "rubrik",
+      "druva",
     ]);
-    expect(getConfiguredBoards("lever", undefined)).toEqual(["meesho", "cred"]);
+    expect(getConfiguredBoards("lever", undefined)).toEqual([
+      "meesho",
+      "cred",
+      "paytm",
+      "hevodata",
+      "zeta",
+    ]);
     expect(getConfiguredBoards("ashby", undefined)).toEqual(["aiprise", "commure"]);
     expect(getConfiguredBoards("workable", undefined)).toEqual([
       "apna",
       "youtrip",
       "fortanix",
     ]);
-    expect(getConfiguredBoards("smartrecruiters", undefined)).toEqual([]);
-    expect(CURATED_ATS_BOARDS.smartrecruiters).toEqual([]);
+    expect(getConfiguredBoards("smartrecruiters", undefined)).toEqual(["Freshworks"]);
+    expect(CURATED_ATS_BOARDS.smartrecruiters).toEqual(["Freshworks"]);
   });
 
   it("replaces curated defaults when explicit comma-separated env identifiers are provided", () => {
@@ -68,7 +80,7 @@ describe("Stage 7D-D — Curated ATS Board Registry (getConfiguredBoards)", () =
     expect(process.env.WORKABLE_BOARDS).toBe(before.WORKABLE_BOARDS);
   });
 
-  it("integrates with greenhouseAdapter (curated defaults when unset) and smartRecruitersAdapter (UNCONFIGURED when unset)", async () => {
+  it("integrates with greenhouseAdapter and smartRecruitersAdapter curated defaults when unset", async () => {
     delete process.env.GREENHOUSE_BOARDS;
     delete process.env.SMARTRECRUITERS_BOARDS;
 
@@ -88,9 +100,18 @@ describe("Stage 7D-D — Curated ATS Board Registry (getConfiguredBoards)", () =
       "https://boards-api.greenhouse.io/v1/boards/razorpaysoftwareprivatelimited/jobs?content=true",
       "https://boards-api.greenhouse.io/v1/boards/enterpret/jobs?content=true",
       "https://boards-api.greenhouse.io/v1/boards/scopely/jobs?content=true",
+      "https://boards-api.greenhouse.io/v1/boards/mongodb/jobs?content=true",
+      "https://boards-api.greenhouse.io/v1/boards/zscaler/jobs?content=true",
+      "https://boards-api.greenhouse.io/v1/boards/databricks/jobs?content=true",
+      "https://boards-api.greenhouse.io/v1/boards/stripe/jobs?content=true",
+      "https://boards-api.greenhouse.io/v1/boards/rubrik/jobs?content=true",
+      "https://boards-api.greenhouse.io/v1/boards/druva/jobs?content=true",
     ]);
 
     const srRes = await smartRecruitersAdapter.fetchJobsWithMeta!();
-    expect(srRes).toEqual({ jobs: [], status: "UNCONFIGURED" });
+    expect(srRes).toEqual({ jobs: [], status: "OK" });
+    expect(requestedUrls.at(-1)).toBe(
+      "https://api.smartrecruiters.com/v1/companies/Freshworks/postings?limit=20"
+    );
   });
 });

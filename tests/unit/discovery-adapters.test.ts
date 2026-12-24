@@ -676,6 +676,7 @@ describe("Suite 5: ashbyAdapter, workableAdapter, and smartRecruitersAdapter", (
   });
 
   it("tests SmartRecruiters UNCONFIGURED/OK/PARTIAL/ERROR, detail enrichment, missing fields, and legacy fetchJobs", async () => {
+    process.env.SMARTRECRUITERS_BOARDS = "";
     expect(await smartRecruitersAdapter.fetchJobsWithMeta!()).toEqual({
       jobs: [],
       status: "UNCONFIGURED",
